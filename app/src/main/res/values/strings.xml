@@ -18,7 +18,10 @@
     <string name="vector_connected">Connected to %1$s</string>
     <string name="galaxy_required">The installation hook requires a compatible Galaxy.</string>
     <string name="applying_mode">Applying setting…</string>
-    <string name="mode_error">Could not apply the setting. CPU limits require root access and resetprop.</string>
+    <string name="mode_error">Could not apply the setting.</string>
+    <string name="cpu_root_required">Grant root access to DexPilot in your root manager to change CPU limits.</string>
+    <string name="cpu_resetprop_missing">resetprop was not found. It is required to change CPU limits.</string>
+    <string name="cpu_apply_failed">Could not apply the CPU limit.</string>
     <string name="search_apps">Search apps</string>
     <string name="refresh_apps">Refresh</string>
     <string name="compile_all">Compile all</string>
@@ -46,9 +49,13 @@
     <string name="cpu_after_label">After installation</string>
     <string name="cpu_batch_label">Batch compilation</string>
     <string name="cpu_maximum">%1$d cores (maximum)</string>
-    <string name="cpu_detail">Core limits use separate ART profiles and last until restart. Other operations that use those profiles share their limits. Default restores the previous values.</string>
+    <string name="cpu_detail">Core limits are restored after restart while this module is enabled. Other operations that use those profiles share their limits. Default restores the previous values.</string>
     <plurals name="cpu_core_count">
         <item quantity="one">%d core</item>
         <item quantity="other">%d cores</item>
     </plurals>
+    <string name="registration_boost">Speed up registration at low CPU load</string>
+    <string name="registration_boost_detail">Temporarily make more cores available during package registration when the CPU has spare capacity.</string>
+    <string name="skip_thermal_standby">Skip thermal install standby</string>
+    <string name="skip_thermal_standby_detail">Skips the wait of up to 10 seconds that Samsung adds before installing apps when the device is warm.</string>
 </resources>

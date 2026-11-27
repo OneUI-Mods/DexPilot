@@ -35,6 +35,24 @@
                     android:layout_marginTop="8dp" android:text="@string/stock_detail"
                     android:textColor="?attr/colorOnSurfaceVariant"
                     android:textAppearance="?attr/textAppearanceBodyMedium" />
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/registration_boost" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:minHeight="48dp"
+                    android:layout_marginTop="12dp" android:text="@string/registration_boost"
+                    android:saveEnabled="false" />
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="@string/registration_boost_detail"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/skip_thermal_standby" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:minHeight="48dp"
+                    android:layout_marginTop="12dp" android:text="@string/skip_thermal_standby"
+                    android:saveEnabled="false" />
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="@string/skip_thermal_standby_detail"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
             <com.google.android.material.card.MaterialCardView

@@ -19,6 +19,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.tabs.TabLayout
 import com.google.android.material.textfield.MaterialAutoCompleteTextView
@@ -31,6 +32,8 @@ class MainActivity : AppCompatActivity() {
     private var query = ""
     private lateinit var adapter: InstalledAppAdapter
     private lateinit var modeSelector: MaterialAutoCompleteTextView
+    private lateinit var registrationBoost: MaterialSwitch
+    private lateinit var skipThermalStandby: MaterialSwitch
     private lateinit var cpuSelectors: Map<CpuWorkload, MaterialAutoCompleteTextView>
     private var cpuOptionMaximum = 0
     private lateinit var connectionHint: TextView
@@ -69,6 +72,14 @@ class MainActivity : AppCompatActivity() {
         modeSelector = findViewById(R.id.mode_selector)
         modeSelector.setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, modeLabels.map(::getString)))
         modeDescription = findViewById(R.id.mode_description)
+        registrationBoost = findViewById(R.id.registration_boost)
+        registrationBoost.setOnCheckedChangeListener { _, checked ->
+            if (checked != mode.registrationBoost) app.selectRegistrationBoost(checked)
+        }
+        skipThermalStandby = findViewById(R.id.skip_thermal_standby)
+        skipThermalStandby.setOnCheckedChangeListener { _, checked ->
+            if (checked != mode.skipThermalStandby) app.selectSkipThermalStandby(checked)
+        }
         cpuSelectors = cpuViews.mapValues { (workload, ids) ->
             findViewById<MaterialAutoCompleteTextView>(ids.second).apply {
                 setOnItemClickListener { _, _, position, _ -> app.selectCpuCores(workload, position) }
@@ -142,10 +153,18 @@ class MainActivity : AppCompatActivity() {
         modeDescription.setText(modeDescriptions[modeIndex])
         findViewById<View>(R.id.mode_selector_layout).isEnabled = connected
         modeSelector.isEnabled = connected
+        registrationBoost.isChecked = mode.registrationBoost
+        registrationBoost.isEnabled = connected
+        skipThermalStandby.isChecked = mode.skipThermalStandby
+        skipThermalStandby.isEnabled = connected
         renderCpuOptions(connected && !dex.busy)
         connectionHint.text = when {
             !supported -> getString(R.string.galaxy_required)
             mode.saving -> getString(R.string.applying_mode)
+            mode.cpuIssue == CpuIssue.ROOT_REQUIRED -> getString(R.string.cpu_root_required)
+            mode.cpuIssue == CpuIssue.RESETPROP_MISSING -> getString(R.string.cpu_resetprop_missing)
+            mode.cpuIssue == CpuIssue.SCOPE_REQUIRED -> getString(R.string.vector_required)
+            mode.cpuIssue == CpuIssue.APPLY_FAILED -> getString(R.string.cpu_apply_failed)
             mode.error -> getString(R.string.mode_error)
             mode.framework == null -> getString(R.string.vector_required)
             else -> getString(R.string.vector_connected, mode.framework)

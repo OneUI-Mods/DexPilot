@@ -13,8 +13,8 @@ android {
         applicationId 'dev.ryuya.installoptimization'
         minSdk 37
         targetSdk 37
-        versionCode 5
-        versionName '0.1.4'
+        versionCode 13
+        versionName '0.1.12'
     }
 
     buildFeatures {

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import com.google.android.material.color.DynamicColors
@@ -17,8 +18,11 @@ internal data class ModeState(
     val framework: String? = null,
     val selection: InstallMode = InstallMode.STOCK,
     val cpu: CpuSelection = CpuSelection(),
+    val registrationBoost: Boolean = false,
+    val skipThermalStandby: Boolean = false,
     val saving: Boolean = false,
     val error: Boolean = false,
+    val cpuIssue: CpuIssue? = null,
 )
 
 class InstallOptimizationApplication : Application() {
@@ -44,10 +48,17 @@ class InstallOptimizationApplication : Application() {
                     worker.execute {
                         val loaded = runCatching {
                             val settings = bound.getRemotePreferences(InstallMode.GROUP)
+                            val enabled = bound.scope.any { it == "system" || it == "android" }
+                            val cpu = runCatching {
+                                cpuProfiles.reconnect(enabled) { route -> CpuRouting.publish(settings, route) }
+                            }
                             settings to ModeState(
                                 framework = bound.frameworkName,
                                 selection = InstallMode.read(settings),
-                                cpu = runCatching { cpuProfiles.selection() }.getOrElse { CpuSelection() },
+                                registrationBoost = settings.getBoolean(RegistrationBoost.KEY, false),
+                                skipThermalStandby = settings.getBoolean(ThermalInstallStandby.KEY, false),
+                                cpu = cpu.getOrElse { CpuSelection() },
+                                cpuIssue = cpu.exceptionOrNull()?.cpuIssue(),
                             )
                         }
                         main.post {
@@ -76,32 +87,67 @@ class InstallOptimizationApplication : Application() {
 
     internal fun selectCpuCores(workload: CpuWorkload, cores: Int) {
         val settings = preferences ?: return
+        val bound = service ?: return
         val previous = mutableMode.value ?: return
         if (previous.saving || previous.cpu.count(workload) == cores || dexopt.state.value?.busy == true) return
-        mutableMode.value = previous.copy(saving = true, error = false)
+        mutableMode.value = previous.copy(saving = true, error = false, cpuIssue = null)
         worker.execute {
             val applied = runCatching {
-                cpuProfiles.select(workload, cores) { values -> CpuRouting.publish(settings, values) }
-            }.getOrNull()
+                if (bound.scope.none { it == "system" || it == "android" }) {
+                    throw CpuSettingsException(CpuIssue.SCOPE_REQUIRED)
+                }
+                cpuProfiles.select(workload, cores) { route -> CpuRouting.publish(settings, route) }
+            }
             main.post {
                 if (preferences !== settings) return@post
-                mutableMode.value = previous.copy(cpu = applied ?: previous.cpu, error = applied == null)
+                mutableMode.value = previous.copy(
+                    cpu = applied.getOrElse { previous.cpu },
+                    error = false,
+                    cpuIssue = applied.exceptionOrNull()?.cpuIssue(),
+                )
             }
         }
     }
 
-    internal fun selectMode(selection: InstallMode) {
+    private fun Throwable.cpuIssue(): CpuIssue {
+        return (this as? CpuSettingsException)?.issue ?: run {
+            Log.w(TAG, "Could not apply compilation CPU settings", this)
+            CpuIssue.APPLY_FAILED
+        }
+    }
+
+    internal fun selectRegistrationBoost(enabled: Boolean) =
+        saveModePreference({ copy(registrationBoost = enabled) }) {
+            putBoolean(RegistrationBoost.KEY, enabled)
+        }
+
+    internal fun selectSkipThermalStandby(enabled: Boolean) =
+        saveModePreference({ copy(skipThermalStandby = enabled) }) {
+            putBoolean(ThermalInstallStandby.KEY, enabled)
+        }
+
+    internal fun selectMode(selection: InstallMode) =
+        saveModePreference({ copy(selection = selection) }) {
+            putString(InstallMode.SELECTION, selection.key)
+        }
+
+    private fun saveModePreference(
+        update: ModeState.() -> ModeState,
+        edit: SharedPreferences.Editor.() -> Unit,
+    ) {
         val settings = preferences ?: return
         val previous = mutableMode.value ?: return
-        if (previous.saving || previous.selection == selection) return
-        mutableMode.value = previous.copy(saving = true, error = false)
+        if (previous.saving) return
+        val next = previous.update()
+        if (next == previous) return
+        mutableMode.value = previous.copy(saving = true, error = false, cpuIssue = null)
         worker.execute {
             val saved = runCatching {
-                settings.edit().putString(InstallMode.SELECTION, selection.key).commit()
+                settings.edit().apply(edit).commit()
             }.getOrDefault(false)
             main.post {
                 if (preferences !== settings) return@post
-                mutableMode.value = previous.copy(selection = if (saved) selection else previous.selection, error = !saved)
+                mutableMode.value = (if (saved) next else previous).copy(error = !saved, cpuIssue = null)
             }
         }
     }

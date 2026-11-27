@@ -95,6 +95,46 @@ class InstallOptimizationTest {
     }
 
     @Test
+    fun cpuRouteRestoresOnlyAfterRestartWithMatchingBaseline() {
+        val baseline = CpuWorkload.entries.associateWith { CpuLimit("", "") }
+        val applied = CpuProfiles.plan(baseline, mapOf(CpuWorkload.INSTALL to 2, CpuWorkload.BATCH to 4), (0..7).toList())
+        val route = CpuRoute("12345678-0000-0000-0000-000000000001", baseline, applied)
+        val restarted = "12345678-0000-0000-0000-000000000002"
+        val properties = CpuRoute.properties(baseline).toMutableMap()
+        fun restore(boot: String, online: List<Int> = (0..7).toList()) =
+            route.restore(boot, online, properties::getValue, properties::set)
+
+        assertFalse(restore(route.boot))
+        assertFalse(restore(restarted, listOf(0, 1)))
+        val customized = CpuWorkload.INSTALL.threadsProperty
+        properties[customized] = "7"
+        assertFalse(restore(restarted))
+        assertEquals("7", properties[customized])
+
+        properties[customized] = ""
+        assertTrue(restore(restarted))
+        assertEquals(CpuRoute.properties(applied), properties)
+        assertFalse(restore(restarted))
+    }
+
+    @Test
+    fun failedBootRestoreRollsBackOnlyPropertiesItWrote() {
+        val baseline = CpuWorkload.entries.associateWith { CpuLimit("", "") }
+        val applied = CpuProfiles.plan(baseline, mapOf(CpuWorkload.INSTALL to 3), (0..7).toList())
+        val route = CpuRoute("12345678-0000-0000-0000-000000000001", baseline, applied)
+        val original = CpuRoute.properties(baseline)
+        val properties = original.toMutableMap()
+        val failure = runCatching {
+            route.restore("12345678-0000-0000-0000-000000000002", (0..7).toList(), properties::getValue) { name, value ->
+                check(name != CpuWorkload.INSTALL.threadsProperty)
+                properties[name] = value
+            }
+        }
+        assertTrue(failure.isFailure)
+        assertEquals(original, properties)
+    }
+
+    @Test
     fun rootCommandWaitDrainsOutputAndReapsTimedOutProcess() {
         val successful = ProcessBuilder("sh", "-c", "printf success").start()
         assertEquals("success", RootShell.await(successful, 2).requireSuccess())

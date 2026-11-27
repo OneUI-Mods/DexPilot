@@ -18,7 +18,10 @@
     <string name="vector_connected">%1$s に接続済み</string>
     <string name="galaxy_required">インストールモードは対応する Galaxy で使用できます。</string>
     <string name="applying_mode">設定を反映中…</string>
-    <string name="mode_error">設定を反映できませんでした。CPU 制限には root 権限と resetprop が必要です。</string>
+    <string name="mode_error">設定を反映できませんでした。</string>
+    <string name="cpu_root_required">CPU 上限を変更するには、root 管理アプリで DexPilot に root 権限を許可してください。</string>
+    <string name="cpu_resetprop_missing">resetprop が見つかりません。CPU 上限には resetprop が必要です。</string>
+    <string name="cpu_apply_failed">CPU 上限を反映できませんでした。</string>
     <string name="search_apps">アプリ名・パッケージ名を検索</string>
     <string name="refresh_apps">再読み込み</string>
     <string name="compile_all">全てをコンパイル</string>
@@ -45,8 +48,12 @@
     <string name="cpu_after_label">インストール完了後</string>
     <string name="cpu_batch_label">一括コンパイル</string>
     <string name="cpu_maximum">%1$dコア（最大）</string>
-    <string name="cpu_detail">処理ごとに CPU 上限を選べます。同じ ART プロファイルを使う Android の処理にも適用されます。再起動まで有効で、「既定」で元の値に戻ります。</string>
+    <string name="cpu_detail">処理ごとに CPU 上限を選べます。同じ ART プロファイルを使う Android の処理にも適用されます。モジュールが有効なら再起動後に復元されます。「既定」で元の値に戻ります。</string>
     <plurals name="cpu_core_count">
         <item quantity="other">%dコア</item>
     </plurals>
+    <string name="registration_boost">低負荷時にアプリ登録を高速化</string>
+    <string name="registration_boost_detail">CPUに余裕があるときだけ、登録処理が使えるコアを一時的に広げます。</string>
+    <string name="skip_thermal_standby">発熱時のインストール待機を省く</string>
+    <string name="skip_thermal_standby_detail">発熱時にSamsungがアプリのインストール前に入れる最長10秒の待機を省きます。</string>
 </resources>

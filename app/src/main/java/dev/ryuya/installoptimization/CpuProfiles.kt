@@ -7,6 +7,10 @@ import android.system.OsConstants
 import org.json.JSONObject
 import java.io.File
 
+internal enum class CpuIssue { ROOT_REQUIRED, RESETPROP_MISSING, SCOPE_REQUIRED, APPLY_FAILED }
+
+internal class CpuSettingsException(val issue: CpuIssue) : IllegalStateException()
+
 internal enum class CpuWorkload(val key: String, prefix: String, val priority: Int, val commandPriority: String) {
     INSTALL("install", "restore-", 80, "PRIORITY_INTERACTIVE_FAST"),
     AFTER_INSTALL("after", "background-", 40, "PRIORITY_BACKGROUND"),
@@ -18,7 +22,61 @@ internal enum class CpuWorkload(val key: String, prefix: String, val priority: I
     val savedCpus = "cpu_${key}_set"
 }
 
-internal data class CpuLimit(val threads: String, val cpus: String)
+internal data class CpuLimit(val threads: String, val cpus: String) {
+    fun isValid() = (threads.isEmpty() || threads.toIntOrNull() in 1..128) &&
+        (cpus.isEmpty() || CpuProfiles.cpuIds(cpus).isNotEmpty())
+}
+
+internal data class CpuRoute(
+    val boot: String,
+    val before: Map<CpuWorkload, CpuLimit>,
+    val applied: Map<CpuWorkload, CpuLimit>,
+) {
+    fun restore(
+        currentBoot: String,
+        online: List<Int>,
+        read: (String) -> String,
+        write: (String, String) -> Unit,
+    ): Boolean {
+        if (currentBoot == boot || !CpuProfiles.isBootId(currentBoot) || online.isEmpty()) return false
+        if (applied.values.any { !it.isValid() || CpuProfiles.cpuIds(it.cpus).any { id -> id !in online } }) return false
+        val original = properties(before)
+        val target = properties(applied)
+        val changed = target.keys.filter { original.getValue(it) != target.getValue(it) }
+        if (changed.isEmpty() || original.any { (name, value) -> read(name) != value }) return false
+        val written = mutableListOf<String>()
+        try {
+            changed.forEach { name ->
+                val value = target.getValue(name)
+                val current = read(name)
+                if (current != value) {
+                    check(current == original.getValue(name))
+                    write(name, value)
+                    written.add(name)
+                }
+            }
+            check(target.all { (name, value) -> read(name) == value })
+            return true
+        } catch (failure: Exception) {
+            written.asReversed().forEach { name ->
+                runCatching {
+                    if (read(name) == target.getValue(name)) write(name, original.getValue(name))
+                }.onFailure(failure::addSuppressed)
+            }
+            throw failure
+        }
+    }
+
+    companion object {
+        fun properties(values: Map<CpuWorkload, CpuLimit>): Map<String, String> = buildMap {
+            for ((tier, value) in values) {
+                check(value.isValid())
+                put(tier.cpuProperty, value.cpus)
+                put(tier.threadsProperty, value.threads)
+            }
+        }
+    }
+}
 internal data class CpuSelection(
     val maximum: Int = CpuProfiles.onlineCoreCount(),
     val limits: Map<CpuWorkload, Int> = emptyMap(),
@@ -28,17 +86,36 @@ internal data class CpuSelection(
 
 internal object CpuRouting {
     private const val SEPARATE = "separate_cpu_profiles"
+    private const val BOOT = "cpu_route_boot"
     private val background = CpuWorkload.AFTER_INSTALL
 
-    fun publish(settings: SharedPreferences, values: Map<CpuWorkload, CpuLimit>?): Boolean {
-        val editor = settings.edit().putBoolean(SEPARATE, values != null)
+    fun publish(settings: SharedPreferences, route: CpuRoute?): Boolean {
+        val editor = settings.edit().putBoolean(SEPARATE, route != null).putString(BOOT, route?.boot)
             .remove(InstallMode.CPU_THREADS).remove(InstallMode.CPU_SET)
         CpuWorkload.entries.forEach { workload ->
-            val value = values?.getValue(workload)
+            val value = route?.applied?.getValue(workload)
+            val original = route?.before?.getValue(workload)
             editor.putString(workload.savedThreads, value?.threads)
             editor.putString(workload.savedCpus, value?.cpus)
+            editor.putString("before_" + workload.savedThreads, original?.threads)
+            editor.putString("before_" + workload.savedCpus, original?.cpus)
         }
         return editor.commit()
+    }
+
+    fun persistedRoute(settings: SharedPreferences): CpuRoute? {
+        if (!settings.getBoolean(SEPARATE, false)) return null
+        val boot = settings.getString(BOOT, null)?.takeIf(CpuProfiles::isBootId) ?: return null
+        fun read(prefix: String) = buildMap {
+            for (workload in CpuWorkload.entries) {
+                val threads = settings.getString(prefix + workload.savedThreads, null) ?: return@buildMap
+                val cpus = settings.getString(prefix + workload.savedCpus, null) ?: return@buildMap
+                val value = CpuLimit(threads, cpus)
+                if (!value.isValid()) return@buildMap
+                put(workload, value)
+            }
+        }.takeIf { it.size == CpuWorkload.entries.size }
+        return CpuRoute(boot, read("before_") ?: return null, read("") ?: return null)
     }
 
     fun installPriority(settings: SharedPreferences, property: (String) -> String?): Int? {
@@ -67,15 +144,20 @@ internal class CpuProfiles(context: Context) {
         val applied: Map<CpuWorkload, CpuLimit>,
         val limits: Map<CpuWorkload, Int>,
         val legacy: Boolean = false,
-    )
+    ) {
+        fun route() = CpuRoute(boot, before, applied)
+    }
     private data class Live(val boot: String, val values: Map<CpuWorkload, CpuLimit>, val online: List<Int>)
 
     @Synchronized
-    fun selection(): CpuSelection {
+    fun reconnect(enabled: Boolean, publish: (CpuRoute?) -> Boolean): CpuSelection {
         if (!hasSavedValues()) return CpuSelection()
+        requireRoot()
         val live = read()
-        val owned = load(live)?.takeIf { it.applied == live.values }
-        return CpuSelection(live.online.size, owned?.limits.orEmpty())
+        val saved = load(live) ?: return CpuSelection(live.online.size)
+        val selection = CpuSelection(live.online.size, saved.limits.mapValues { it.value.coerceIn(0, live.online.size) })
+        if (!enabled) return selection
+        return apply(live, saved, selection.limits, publish)
     }
 
     @Synchronized
@@ -91,35 +173,55 @@ internal class CpuProfiles(context: Context) {
     }
 
     @Synchronized
-    fun select(workload: CpuWorkload, count: Int, publish: (Map<CpuWorkload, CpuLimit>?) -> Boolean): CpuSelection {
-        check(RootShell.available())
+    fun select(workload: CpuWorkload, count: Int, publish: (CpuRoute?) -> Boolean): CpuSelection {
+        requireRoot()
         val live = read()
         require(count in 0..live.online.size)
         val existing = load(live)
-        if (existing != null) {
+        val limits = existing?.limits.orEmpty().mapValues { it.value.coerceIn(0, live.online.size) } + (workload to count)
+        return apply(live, existing, limits, publish)
+    }
+
+    private fun apply(
+        live: Live,
+        existing: Owned?,
+        limits: Map<CpuWorkload, Int>,
+        publish: (CpuRoute?) -> Boolean,
+    ): CpuSelection {
+        if (existing?.boot == live.boot) {
             check(live.values == existing.applied || live.values == existing.before) {
                 "ART CPU properties changed outside the app"
             }
         }
-        val owned = existing?.takeIf { it.applied == live.values }
-        val baseline = owned?.before ?: live.values
-        val limits = owned?.limits.orEmpty() + (workload to count)
+        val baseline = existing?.before?.takeIf { existing.applied == live.values } ?: live.values
         val active = limits.values.any { it > 0 }
         val target = plan(baseline, limits, live.online)
-        if (active) save(Owned(live.boot, baseline, target, limits))
+        val next = Owned(live.boot, baseline, target, limits)
+        val changed = target != live.values
+        var wrote = false
         try {
-            if (target != live.values) write(live.values, target)
-            check(publish(target.takeIf { active })) { "Unable to publish CPU routes" }
+            if (changed) {
+                runCatching { write(live.values, target) }.onSuccess { wrote = true }.onFailure { failure ->
+                    // The system server can finish restoring the same profile while the app reconnects.
+                    if (read().values != target) throw failure
+                }
+            }
+            if (active) save(next)
+            check(publish(next.route().takeIf { active })) { "Unable to publish CPU routes" }
             if (!active) save(null)
         } catch (error: Exception) {
             val restored = runCatching {
-                if (target != live.values && read().values == target) write(target, live.values)
+                if (wrote && read().values == target) write(target, live.values)
                 read().values == live.values
             }.getOrDefault(false)
             if (restored) save(existing)
             throw error
         }
         return CpuSelection(live.online.size, limits)
+    }
+
+    private fun requireRoot() {
+        if (!RootShell.available()) throw CpuSettingsException(CpuIssue.ROOT_REQUIRED)
     }
 
     private fun hasSavedValues(): Boolean = saved.contains(SNAPSHOT) || saved.contains("boot")
@@ -137,7 +239,7 @@ internal class CpuProfiles(context: Context) {
             if (parts.size == 2) parts[0] to parts[1] else null
         }.toMap()
         val boot = data.getValue("boot")
-        check(boot.matches(Regex("[0-9a-fA-F-]{36}")))
+        check(isBootId(boot))
         val online = cpuIds(data.getValue("online"))
         check(online.isNotEmpty())
         val values = CpuWorkload.entries.associateWith {
@@ -147,15 +249,8 @@ internal class CpuProfiles(context: Context) {
     }
 
     private fun write(expected: Map<CpuWorkload, CpuLimit>, target: Map<CpuWorkload, CpuLimit>) {
-        fun entries(values: Map<CpuWorkload, CpuLimit>): Map<String, String> = buildMap {
-            for ((tier, value) in values) {
-                validate(value)
-                put(tier.cpuProperty, value.cpus)
-                put(tier.threadsProperty, value.threads)
-            }
-        }
-        val from = entries(expected)
-        val to = entries(target)
+        val from = CpuRoute.properties(expected)
+        val to = CpuRoute.properties(target)
         val changed = from.keys.filter { from[it] != to[it] }
         fun verify(values: Map<String, String>) = values.entries.joinToString(" && ") { (key, value) ->
             "[ \"\$(getprop $key)\" = '$value' ]"
@@ -174,40 +269,38 @@ internal class CpuProfiles(context: Context) {
             fi
             [ -n "${'$'}resetprop_bin" ] || exit 40
             put_prop() {
-              if [ -n "${'$'}2" ]; then
-                "${'$'}resetprop_bin" -n "${'$'}1" "${'$'}2"
-              elif [ -n "$(getprop "${'$'}1")" ]; then
-                "${'$'}resetprop_bin" -n --delete "${'$'}1"
-              fi
+              "${'$'}resetprop_bin" -n "${'$'}1" "${'$'}2"
             }
             ${verify(from)} || exit 41
             if $update && ${verify(to)}; then exit 0; fi
             $rollback
             exit 42
         """.trimIndent()
-        RootShell.run(command).requireSuccess()
+        val result = RootShell.run(command)
+        if (result.code == 40) throw CpuSettingsException(CpuIssue.RESETPROP_MISSING)
+        result.requireSuccess()
     }
 
     private fun load(live: Live): Owned? {
         val snapshot = saved.getString(SNAPSHOT, null)
         if (snapshot != null) {
             val json = JSONObject(snapshot)
-            if (json.getString("boot") != live.boot) return null
+            val savedBoot = json.getString("boot").also { check(isBootId(it)) }
             fun pairs(name: String) = CpuWorkload.entries.associateWith {
                 val pair = json.getJSONObject(name).getJSONObject(it.key)
                 CpuLimit(pair.getString("threads"), pair.getString("cpus")).also(::validate)
             }
             val caps = CpuWorkload.entries.associateWith { json.getJSONObject("limits").getInt(it.key) }
-            return Owned(live.boot, pairs("before"), pairs("applied"), caps)
+            return Owned(savedBoot, pairs("before"), pairs("applied"), caps)
         }
-        if (saved.getString("boot", null) != live.boot) return null
+        val savedBoot = saved.getString("boot", null)?.takeIf(::isBootId) ?: return null
         val tier = CpuWorkload.AFTER_INSTALL
         val before = CpuLimit(saved.getString("before_threads", "").orEmpty(), saved.getString("before_cpus", "").orEmpty())
         val applied = CpuLimit(saved.getString("applied_threads", "").orEmpty(), saved.getString("applied_cpus", "").orEmpty())
         validate(before)
         validate(applied)
         val count = applied.threads.toIntOrNull() ?: return null
-        return Owned(live.boot, live.values + (tier to before), live.values + (tier to applied),
+        return Owned(savedBoot, live.values + (tier to before), live.values + (tier to applied),
             CpuWorkload.entries.associateWith { count }, legacy = true)
     }
 
@@ -236,12 +329,14 @@ internal class CpuProfiles(context: Context) {
     }
 
     private fun validate(pair: CpuLimit) {
-        check(pair.threads.isEmpty() || pair.threads.toIntOrNull()?.let { it in 1..128 } == true)
-        check(pair.cpus.isEmpty() || cpuIds(pair.cpus).isNotEmpty())
+        check(pair.isValid())
     }
 
     companion object {
         private const val SNAPSHOT = "separate_profiles_snapshot"
+        private val bootSyntax = Regex("[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}")
+        fun isBootId(value: String) = bootSyntax.matches(value)
+
         private val cpuSyntax = Regex("\\d{1,3}(?:-\\d{1,3})?")
 
         fun onlineCoreCount(): Int = runCatching {

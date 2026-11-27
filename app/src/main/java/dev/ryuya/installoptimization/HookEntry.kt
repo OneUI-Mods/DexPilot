@@ -1,19 +1,24 @@
 package dev.ryuya.installoptimization
 
 import android.annotation.SuppressLint
+import android.content.IntentSender
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
+import java.io.File
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class HookEntry : XposedModule() {
@@ -53,24 +58,75 @@ class HookEntry : XposedModule() {
             val dexopt = InstallDexoptAccess.resolve(loader)
             val deferredInstall = registerDeferred(loader)
             val backgroundAvailable = registerBackground(loader)
+            val registrationAvailable = registerRegistration(loader)
+            val thermalStandbyAvailable = registerThermalStandby(loader)
             hook(dexopt.target).setId("install-dexopt-mode")
                 .setExceptionMode(ExceptionMode.PROTECTIVE)
                 .intercept { chain ->
                     val stock = chain.proceed()
                     val settings = settings()
                     val mode = InstallMode.read(settings)
+                    if (settings != null) dexopt.restoreCpuAfterBoot(settings)
                     val priority = settings?.let(dexopt::installPriority)
                     if (mode == InstallMode.STOCK && priority == null) stock else {
                         dexopt.adjust(chain.getArg(0), stock, mode, priority, deferredInstall)
                     }
                 }
             deferred = deferredInstall
-            Log.i(TAG, "INSTALL_OPTIMIZATION_HOOK_READY background=$backgroundAvailable deferred=${deferredInstall != null}")
+            settings()?.let(dexopt::restoreCpuAfterBoot)
+            Log.i(TAG, "INSTALL_OPTIMIZATION_HOOK_READY background=$backgroundAvailable deferred=${deferredInstall != null} registration=$registrationAvailable thermalStandby=$thermalStandbyAvailable")
             true
         }.getOrElse {
             Log.w(TAG, "Unsupported install dexopt layout", it)
             false
         }
+    }
+
+    private fun registerThermalStandby(loader: ClassLoader): Boolean = runCatching {
+        val utility = loader.loadClass("com.samsung.android.server.pm.install.ThermalInstallThrottlingUtils")
+        val target = utility.getDeclaredMethod("getInstallDelayByThermal", Int::class.javaPrimitiveType)
+        check(Modifier.isStatic(target.modifiers) && target.returnType == Long::class.javaPrimitiveType)
+        hook(target).setId("samsung-install-thermal-standby")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val stock = chain.proceed()
+                if (stock !is Long) return@intercept stock
+                if (stock > 0 && settings()?.getBoolean(ThermalInstallStandby.KEY, false) == true) {
+                    Log.i(TAG, "THERMAL_INSTALL_STANDBY_SKIPPED delayMs=$stock")
+                    0L
+                } else {
+                    stock
+                }
+            }
+        true
+    }.getOrElse {
+        Log.w(TAG, "Samsung thermal install standby hook unavailable", it)
+        false
+    }
+
+    private fun registerRegistration(loader: ClassLoader): Boolean = runCatching {
+        val session = loader.loadClass("com.android.server.pm.PackageInstallerSession")
+        val begin = session.getDeclaredMethod("commit", IntentSender::class.java, Boolean::class.javaPrimitiveType)
+        val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
+        val register = helper.getDeclaredMethod("commitPackagesLocked", List::class.java, IntArray::class.java)
+        check(begin.returnType == Void.TYPE && register.returnType == Void.TYPE)
+        val boost = RegistrationBoost()
+        fun enabled() = settings()?.getBoolean(RegistrationBoost.KEY, false) == true
+        hook(begin).setId("install-registration-load")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                if (enabled()) boost.sample()
+                chain.proceed()
+            }
+        hook(register).setId("install-registration-cpus")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                if (enabled()) boost.duringRegistration { chain.proceed() } else chain.proceed()
+            }
+        true
+    }.getOrElse {
+        Log.w(TAG, "Package registration CPU control unavailable", it)
+        false
     }
 
     private fun registerDeferred(loader: ClassLoader): DeferredDexopt? = runCatching {
@@ -127,12 +183,36 @@ internal class InstallDexoptAccess private constructor(
     private val priority: Method,
     private val setPriority: Method,
     private val systemProperty: Method?,
+    private val setSystemProperty: Method?,
     private val toBuilder: Method,
     private val setCompilerFilter: Method,
     private val build: Method,
 ) {
     private val appliedLogged = AtomicBoolean()
     private val failureLogged = AtomicBoolean()
+    @Volatile private var nextBootRestore = 0L
+
+    fun restoreCpuAfterBoot(settings: SharedPreferences) {
+        val now = SystemClock.elapsedRealtime()
+        if (now < nextBootRestore) return
+        synchronized(this) {
+            if (now < nextBootRestore) return
+            // A framework may expose preferences only after the first user unlock.
+            nextBootRestore = if (now < TimeUnit.MINUTES.toMillis(15)) now + 5_000 else Long.MAX_VALUE
+            val get = systemProperty ?: return
+            val set = setSystemProperty ?: return
+            runCatching {
+                val route = CpuRouting.persistedRoute(settings) ?: return
+                val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
+                val online = CpuProfiles.cpuIds(File("/sys/devices/system/cpu/online").readText().trim())
+                val restored = route.restore(boot, online, { get.invoke(null, it) as String }, { name, value ->
+                    set.invoke(null, name, value)
+                })
+                nextBootRestore = Long.MAX_VALUE
+                if (restored) Log.i(TAG, "INSTALL_OPTIMIZATION_CPU_RESTORED")
+            }.onFailure { Log.w(TAG, "Could not restore compilation CPU limits", it) }
+        }
+    }
 
     fun installPriority(settings: SharedPreferences): Int? {
         val prop = systemProperty ?: return null
@@ -205,10 +285,13 @@ internal class InstallDexoptAccess private constructor(
             val property = runCatching {
                 loader.loadClass("android.os.SystemProperties").getMethod("get", String::class.java)
             }.getOrNull()
+            val propertySetter = runCatching {
+                property?.declaringClass?.getMethod("set", String::class.java, String::class.java)
+            }.getOrNull()
             check(priority.returnType == Integer.TYPE)
             check(setFilter.returnType == builder && setPriority.returnType == builder && build.returnType == params)
             return InstallDexoptAccess(
-                target, args, explicit, sessionId, reason, filter, priority, setPriority, property,
+                target, args, explicit, sessionId, reason, filter, priority, setPriority, property, propertySetter,
                 toBuilder, setFilter, build,
             )
         }
