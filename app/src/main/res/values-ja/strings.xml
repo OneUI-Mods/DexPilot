@@ -56,4 +56,6 @@
     <string name="registration_boost_detail">CPUに余裕があるときだけ、登録処理が使えるコアを一時的に広げます。</string>
     <string name="skip_thermal_standby">発熱時のインストール待機を省く</string>
     <string name="skip_thermal_standby_detail">発熱時にSamsungがアプリのインストール前に入れる最長10秒の待機を省きます。</string>
+    <string name="coalesce_settings_writes">パッケージ設定の保存を高速化</string>
+    <string name="coalesce_settings_writes_detail">対応するGalaxyで、予約済みの保存をまとめます。権限情報が同じ場合は、グループIDの計算結果を再利用します。</string>
 </resources>

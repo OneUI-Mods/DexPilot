@@ -16,6 +16,7 @@ import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import java.io.File
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
+import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.TimeUnit
@@ -60,6 +61,10 @@ class HookEntry : XposedModule() {
             val backgroundAvailable = registerBackground(loader)
             val registrationAvailable = registerRegistration(loader)
             val thermalStandbyAvailable = registerThermalStandby(loader)
+            val committing = ThreadLocal<Boolean>()
+            val settingsCoalescingAvailable = registerSettingsCoalescing(loader, committing)
+            val intentCopyAvailable = settingsCoalescingAvailable && registerIntentCopy(loader, committing)
+            val listGidsAvailable = registerPackageListGids(loader)
             hook(dexopt.target).setId("install-dexopt-mode")
                 .setExceptionMode(ExceptionMode.PROTECTIVE)
                 .intercept { chain ->
@@ -74,7 +79,7 @@ class HookEntry : XposedModule() {
                 }
             deferred = deferredInstall
             settings()?.let(dexopt::restoreCpuAfterBoot)
-            Log.i(TAG, "INSTALL_OPTIMIZATION_HOOK_READY background=$backgroundAvailable deferred=${deferredInstall != null} registration=$registrationAvailable thermalStandby=$thermalStandbyAvailable")
+            Log.i(TAG, "INSTALL_OPTIMIZATION_HOOK_READY background=$backgroundAvailable deferred=${deferredInstall != null} registration=$registrationAvailable thermalStandby=$thermalStandbyAvailable settingsCoalescing=$settingsCoalescingAvailable listGids=$listGidsAvailable intentCopy=$intentCopyAvailable")
             true
         }.getOrElse {
             Log.w(TAG, "Unsupported install dexopt layout", it)
@@ -101,6 +106,107 @@ class HookEntry : XposedModule() {
         true
     }.getOrElse {
         Log.w(TAG, "Samsung thermal install standby hook unavailable", it)
+        false
+    }
+
+    private fun registerPackageListGids(loader: ClassLoader): Boolean = runCatching {
+        val access = PackageListGids.resolve(loader)
+        val scoped = ThreadLocal<PackageListGids.Scope>()
+        hook(access.writeList).setId("package-list-gid-scope")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                if (settings()?.getBoolean(InstallSettingsWrite.KEY, false) != true) {
+                    access.clearHistory()
+                    return@intercept chain.proceed()
+                }
+                val previous = scoped.get()
+                val scope = access.Scope()
+                scoped.set(scope)
+                try {
+                    chain.proceed().also { scope.publish() }
+                } finally {
+                    if (previous == null) scoped.remove() else scoped.set(previous)
+                    if (scope.hits > 0) Log.d(TAG, "PACKAGE_LIST_GIDS_REUSED hits=${scope.hits} prior=${scope.previousHits}")
+                }
+            }
+        hook(access.getGids).setId("reuse-package-list-gids")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val scope = scoped.get() ?: return@intercept chain.proceed()
+                val provider = chain.thisObject ?: return@intercept chain.proceed()
+                val uid = chain.getArg(0) as? Int ?: return@intercept chain.proceed()
+                scope.get(provider, uid) { chain.proceed() }
+            }
+        true
+    }.getOrElse {
+        Log.w(TAG, "Package list GID reuse unavailable", it)
+        false
+    }
+
+    private fun registerIntentCopy(loader: ClassLoader, committing: ThreadLocal<Boolean>): Boolean = runCatching {
+        val access = IntentResolverCopy.resolve(loader)
+        hook(access.target).setId("install-intent-copy")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                if (committing.get() == true && access.copy(chain.thisObject, chain.getArg(0), chain.getArg(1))) {
+                    null
+                } else {
+                    chain.proceed()
+                }
+            }
+        true
+    }.getOrElse {
+        Log.d(TAG, "Install intent resolver copy unavailable", it)
+        false
+    }
+
+    private fun registerSettingsCoalescing(loader: ClassLoader, committing: ThreadLocal<Boolean>): Boolean = runCatching {
+        val access = InstallSettingsWrite.resolve(loader)
+        val reportedFailure = AtomicBoolean()
+        hook(access.commit).setId("install-settings-commit-scope")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                if (settings()?.getBoolean(InstallSettingsWrite.KEY, false) != true) {
+                    return@intercept chain.proceed()
+                }
+                val previous = committing.get()
+                committing.set(true)
+                try {
+                    chain.proceed()
+                } finally {
+                    if (previous == null) committing.remove() else committing.set(previous)
+                }
+            }
+        hook(access.write).setId("install-settings-coalescing")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val service = chain.thisObject
+                if (committing.get() != true || service == null || chain.getArg(0) != false ||
+                    !access.hasPendingWriteOnCommitThread(service)
+                ) {
+                    return@intercept chain.proceed()
+                }
+                // The stock wrapper invokes the same writer while holding the same reentrant lock.
+                // It also consumes the pending full write through the platform's normal path.
+                committing.remove()
+                try {
+                    access.flush.invoke(service, false)
+                    Log.i(TAG, "INSTALL_SETTINGS_WRITE_COALESCED")
+                    null
+                } catch (error: InvocationTargetException) {
+                    throw error.cause ?: error
+                } catch (error: ReflectiveOperationException) {
+                    if (reportedFailure.compareAndSet(false, true)) {
+                        Log.w(TAG, "Could not coalesce pending package settings write", error)
+                    }
+                    chain.proceed()
+                } finally {
+                    committing.set(true)
+                }
+            }
+        true
+    }.getOrElse {
+        Log.w(TAG, "Install settings write coalescing unavailable", it)
         false
     }
 

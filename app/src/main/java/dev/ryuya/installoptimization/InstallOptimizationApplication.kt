@@ -20,6 +20,7 @@ internal data class ModeState(
     val cpu: CpuSelection = CpuSelection(),
     val registrationBoost: Boolean = false,
     val skipThermalStandby: Boolean = false,
+    val coalesceSettingsWrites: Boolean = false,
     val saving: Boolean = false,
     val error: Boolean = false,
     val cpuIssue: CpuIssue? = null,
@@ -57,6 +58,7 @@ class InstallOptimizationApplication : Application() {
                                 selection = InstallMode.read(settings),
                                 registrationBoost = settings.getBoolean(RegistrationBoost.KEY, false),
                                 skipThermalStandby = settings.getBoolean(ThermalInstallStandby.KEY, false),
+                                coalesceSettingsWrites = settings.getBoolean(InstallSettingsWrite.KEY, false),
                                 cpu = cpu.getOrElse { CpuSelection() },
                                 cpuIssue = cpu.exceptionOrNull()?.cpuIssue(),
                             )
@@ -124,6 +126,11 @@ class InstallOptimizationApplication : Application() {
     internal fun selectSkipThermalStandby(enabled: Boolean) =
         saveModePreference({ copy(skipThermalStandby = enabled) }) {
             putBoolean(ThermalInstallStandby.KEY, enabled)
+        }
+
+    internal fun selectCoalesceSettingsWrites(enabled: Boolean) =
+        saveModePreference({ copy(coalesceSettingsWrites = enabled) }) {
+            putBoolean(InstallSettingsWrite.KEY, enabled)
         }
 
     internal fun selectMode(selection: InstallMode) =

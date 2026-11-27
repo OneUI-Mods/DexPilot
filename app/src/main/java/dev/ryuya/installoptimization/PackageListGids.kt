@@ -1,0 +1,259 @@
+package dev.ryuya.installoptimization
+
+import android.os.Build
+import android.util.ArrayMap
+import android.util.SparseArray
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+
+internal class GidSnapshotMemo(private val readState: () -> Any?) {
+    private var state: Any? = null
+    private val values = HashMap<Int, IntArray>()
+    var hits = 0
+        private set
+
+    fun get(uid: Int, calculate: () -> Any?): Any? {
+        val current = readState()
+        if (state !== current) {
+            state = current
+            values.clear()
+        }
+        if (current == null) return calculate()
+        values[uid]?.let {
+            hits++
+            return it.copyOf()
+        }
+
+        val result = calculate()
+        if (result is IntArray && readState() === current) {
+            values[uid] = result.copyOf()
+        }
+        return result
+    }
+}
+
+internal data class PermissionGidDefinition(val gids: List<Int>, val perUser: Boolean)
+
+internal class GidSaveResults(
+    val definitions: Map<String, PermissionGidDefinition>,
+    val globalGids: IntArray,
+    private var previous: GidSaveResults? = null,
+    private val limit: Int = 8192,
+) {
+    private class Entry(val flags: Any?, val value: IntArray)
+
+    private val results = HashMap<Int, Entry>()
+    var reused = 0
+        private set
+    var fromPreviousSave = 0
+        private set
+
+    init {
+        if (previous?.definitions != definitions || previous?.globalGids?.contentEquals(globalGids) != true) {
+            previous = null
+        }
+    }
+
+    fun get(uid: Int, flags: Any?): IntArray? {
+        results[uid]?.takeIf { it.flags === flags }?.let {
+            reused++
+            return it.value.copyOf()
+        }
+        val found = previous?.results?.get(uid)?.takeIf { it.flags === flags } ?: return null
+        if (results.size < limit) results[uid] = found
+        reused++
+        fromPreviousSave++
+        return found.value.copyOf()
+    }
+
+    fun record(uid: Int, flags: Any?, result: IntArray) {
+        if (results.size < limit) results[uid] = Entry(flags, result.copyOf())
+    }
+
+    fun finish(): GidSaveResults = apply { previous = null }
+}
+
+internal class PackageListGids private constructor(
+    val writeList: Method,
+    val getGids: Method,
+    private val outer: Field,
+    private val implementation: Field,
+    private val accessService: Field,
+    private val state: Field,
+    private val incremental: IncrementalAccess?,
+) {
+    private class PreviousSave(val provider: Any, val results: GidSaveResults)
+    @Volatile private var lastSave: PreviousSave? = null
+
+    fun clearHistory() {
+        lastSave = null
+    }
+
+    inner class Scope(reusePrevious: Boolean = true) {
+        private val inputs = incremental?.takeIf { reusePrevious && Thread.currentThread().name == "PackageManager" }
+        private var provider: Any? = null
+        private var permissionService: Any? = null
+        private var checker: Any? = null
+        private var fallback: GidSnapshotMemo? = null
+        private var generation: Any? = null
+        private var view: IncrementalAccess.View? = null
+        private var results: GidSaveResults? = null
+        val hits get() = (results?.reused ?: 0) + (fallback?.hits ?: 0)
+        val previousHits get() = results?.fromPreviousSave ?: 0
+
+        fun get(receiver: Any, uid: Int, calculate: () -> Any?): Any? {
+            if (provider !== receiver) {
+                provider = receiver
+                connect(receiver)
+                generation = null
+                view = null
+                results = null
+            }
+
+            val service = permissionService
+            val access = inputs
+            if (service != null && access != null && uid >= 0) {
+                val current = readState()
+                if (generation !== current) {
+                    generation = current
+                    view = current?.let { runCatching { access.open(it, service) }.getOrNull() }
+                    val previous = lastSave?.takeIf { it.provider === receiver }?.results
+                    results = view?.let { GidSaveResults(it.definitions, it.gids, previous) }
+                }
+                val snapshot = view
+                val memo = results
+                if (snapshot != null && memo != null) {
+                    val flags = runCatching { snapshot.flags(uid) }
+                    if (flags.isSuccess) {
+                        val key = flags.getOrNull()
+                        memo.get(uid, key)?.let { return it }
+                        val original = calculate()
+                        if (original is IntArray && readState() === current) memo.record(uid, key, original)
+                        return original
+                    }
+                }
+            }
+
+            val memo = fallback ?: return calculate()
+            return memo.get(uid, calculate)
+        }
+
+        fun publish() {
+            val owner = provider ?: return
+            val completed = results ?: return
+            lastSave = PreviousSave(owner, completed.finish())
+        }
+
+        private fun connect(receiver: Any) {
+            permissionService = runCatching {
+                val owner = outer.get(receiver) ?: return@runCatching null
+                val service = implementation.get(owner) ?: return@runCatching null
+                service.takeIf(accessService.declaringClass::isInstance)
+            }.getOrNull()
+            checker = runCatching { permissionService?.let(accessService::get) }.getOrNull()
+            fallback = checker?.let { GidSnapshotMemo(::readState) }
+        }
+
+        private fun readState(): Any? = runCatching { checker?.let(state::get) }.getOrNull()
+    }
+
+    private class IncrementalAccess private constructor(
+        private val users: Method,
+        private val system: Method,
+        private val permissions: Method,
+        private val permissionMap: Field,
+        private val permissionGids: Field,
+        private val perUser: Field,
+        private val uidFlags: Method,
+        private val array: Field,
+        private val immutable: Field,
+        private val systemConfig: Field,
+        private val globalGids: Field,
+    ) {
+        inner class View(
+            val definitions: Map<String, PermissionGidDefinition>,
+            val gids: IntArray,
+            private val allUsers: SparseArray<*>,
+        ) {
+            private val users = SparseArray<SparseArray<*>?>()
+
+            fun flags(uid: Int): Any? {
+                val user = uid / PER_USER_RANGE
+                if (users.indexOfKey(user) < 0) {
+                    val state = allUsers[user]?.let(immutable::get)
+                    users.put(user, state?.let(uidFlags::invoke)?.let { array.get(it) as SparseArray<*> })
+                }
+                return users[user]?.get(uid % PER_USER_RANGE)?.let(immutable::get)
+            }
+        }
+
+        fun open(state: Any, service: Any): View {
+            val allPermissions = permissionMap.get(permissions.invoke(system.invoke(state))) as ArrayMap<*, *>
+            val definitions = buildMap {
+                for (index in 0 until allPermissions.size) {
+                    val permission = allPermissions.valueAt(index)
+                    val groups = permissionGids.get(permission) as IntArray
+                    if (groups.isNotEmpty()) {
+                        val name = allPermissions.keyAt(index) as String
+                        put(name, PermissionGidDefinition(groups.toList(), perUser.getBoolean(permission)))
+                    }
+                }
+            }
+            val gids = globalGids.get(systemConfig.get(service)) as IntArray
+            return View(definitions, gids.copyOf(), array.get(users.invoke(state)) as SparseArray<*>)
+        }
+
+        companion object {
+            private const val PER_USER_RANGE = 100_000
+
+            fun resolve(loader: ClassLoader, permission: Class<*>, accessState: Class<*>): IncrementalAccess {
+                // Cross-save reuse relies on the copy-on-write layout verified on this firmware.
+                check(Build.MODEL == "SM-S948Q" && Build.VERSION.INCREMENTAL == "S948QOPU1BZI9")
+                val users = accessState.getDeclaredMethod("getUserStates")
+                val system = accessState.getDeclaredMethod("getSystemState")
+                val permissions = system.returnType.getDeclaredMethod("getPermissions")
+                val map = permissions.returnType.getDeclaredField("map").apply { isAccessible = true }
+                check(ArrayMap::class.java.isAssignableFrom(map.type))
+                val declaration = loader.loadClass("com.android.server.permission.access.permission.Permission")
+                val gids = declaration.getDeclaredField("gids").apply { isAccessible = true }
+                val perUser = declaration.getDeclaredField("areGidsPerUser").apply { isAccessible = true }
+                check(gids.type == IntArray::class.java && perUser.type == Boolean::class.javaPrimitiveType)
+                val userState = loader.loadClass("com.android.server.permission.access.MutableUserState")
+                val uidFlags = userState.getDeclaredMethod("getAppIdPermissionFlags")
+                check(users.returnType == uidFlags.returnType)
+                val array = users.returnType.getDeclaredField("array").apply { isAccessible = true }
+                check(SparseArray::class.java.isAssignableFrom(array.type))
+                val reference = loader.loadClass("com.android.server.permission.access.immutable.MutableReference")
+                val immutable = reference.getDeclaredField("immutable").apply { isAccessible = true }
+                val systemConfig = permission.getDeclaredField("systemConfig").apply { isAccessible = true }
+                val globalGids = systemConfig.type.getDeclaredField("mGlobalGids").apply { isAccessible = true }
+                check(globalGids.type == IntArray::class.java)
+                return IncrementalAccess(
+                    users, system, permissions, map, gids, perUser, uidFlags, array, immutable, systemConfig, globalGids,
+                )
+            }
+        }
+    }
+
+    companion object {
+        fun resolve(loader: ClassLoader): PackageListGids {
+            val settings = loader.loadClass("com.android.server.pm.Settings")
+            val service = loader.loadClass("com.android.server.pm.permission.PermissionManagerService")
+            val internal = loader.loadClass(service.name + "\$PermissionManagerServiceInternalImpl")
+            val permission = loader.loadClass("com.android.server.permission.access.permission.PermissionService")
+            val checker = loader.loadClass("com.android.server.permission.access.AccessCheckingService")
+            val writeList = settings.getDeclaredMethod("writePackageListLPrInternal", Int::class.javaPrimitiveType)
+            val gids = internal.getDeclaredMethod("getGidsForUid", Int::class.javaPrimitiveType)
+            val outer = internal.getDeclaredField("this\$0").apply { isAccessible = true }
+            val implementation = service.getDeclaredField("mPermissionManagerServiceImpl").apply { isAccessible = true }
+            val accessService = permission.getDeclaredField("service").apply { isAccessible = true }
+            val state = checker.getDeclaredField("state").apply { isAccessible = true }
+            check(writeList.returnType == Void.TYPE && gids.returnType == IntArray::class.java)
+            check(outer.type == service && accessService.type == checker && Modifier.isVolatile(state.modifiers))
+            check(state.type.name == "com.android.server.permission.access.AccessState")
+            val history = runCatching { IncrementalAccess.resolve(loader, permission, state.type) }.getOrNull()
+            return PackageListGids(writeList, gids, outer, implementation, accessService, state, history)
+        }
+    }
+}

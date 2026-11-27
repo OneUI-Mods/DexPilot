@@ -34,6 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeSelector: MaterialAutoCompleteTextView
     private lateinit var registrationBoost: MaterialSwitch
     private lateinit var skipThermalStandby: MaterialSwitch
+    private lateinit var coalesceSettingsWrites: MaterialSwitch
     private lateinit var cpuSelectors: Map<CpuWorkload, MaterialAutoCompleteTextView>
     private var cpuOptionMaximum = 0
     private lateinit var connectionHint: TextView
@@ -79,6 +80,10 @@ class MainActivity : AppCompatActivity() {
         skipThermalStandby = findViewById(R.id.skip_thermal_standby)
         skipThermalStandby.setOnCheckedChangeListener { _, checked ->
             if (checked != mode.skipThermalStandby) app.selectSkipThermalStandby(checked)
+        }
+        coalesceSettingsWrites = findViewById(R.id.coalesce_settings_writes)
+        coalesceSettingsWrites.setOnCheckedChangeListener { _, checked ->
+            if (checked != mode.coalesceSettingsWrites) app.selectCoalesceSettingsWrites(checked)
         }
         cpuSelectors = cpuViews.mapValues { (workload, ids) ->
             findViewById<MaterialAutoCompleteTextView>(ids.second).apply {
@@ -157,6 +162,8 @@ class MainActivity : AppCompatActivity() {
         registrationBoost.isEnabled = connected
         skipThermalStandby.isChecked = mode.skipThermalStandby
         skipThermalStandby.isEnabled = connected
+        coalesceSettingsWrites.isChecked = mode.coalesceSettingsWrites
+        coalesceSettingsWrites.isEnabled = connected
         renderCpuOptions(connected && !dex.busy)
         connectionHint.text = when {
             !supported -> getString(R.string.galaxy_required)

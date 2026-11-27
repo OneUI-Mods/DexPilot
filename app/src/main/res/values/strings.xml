@@ -58,4 +58,6 @@
     <string name="registration_boost_detail">Temporarily make more cores available during package registration when the CPU has spare capacity.</string>
     <string name="skip_thermal_standby">Skip thermal install standby</string>
     <string name="skip_thermal_standby_detail">Skips the wait of up to 10 seconds that Samsung adds before installing apps when the device is warm.</string>
+    <string name="coalesce_settings_writes">Speed up package settings writes</string>
+    <string name="coalesce_settings_writes_detail">On supported firmware, combines queued saves and reuses calculated Linux group IDs while the relevant permission data matches.</string>
 </resources>
