@@ -1,0 +1,54 @@
+<resources>
+    <string name="app_name">DexPilot</string>
+    <string name="app_description">Control app installation and ART compilation on Galaxy devices.</string>
+    <string name="tab_mode">Mode</string>
+    <string name="tab_apps">Apps</string>
+    <string name="install_mode">Installation mode</string>
+    <string name="stock_mode">Standard</string>
+    <string name="fast_mode">Fast</string>
+    <string name="no_precompile_mode">No ahead-of-time compilation</string>
+    <string name="compile_after_mode">Compile after installation</string>
+    <string name="stock_detail">Uses Android’s default optimization for stores, local APKs and ADB.</string>
+    <string name="fast_detail">Verifies app code during installation and leaves compilation to the usual background optimization.</string>
+    <string name="no_precompile_detail">Omits installation-time dexopt and regular ART compilation. Manual compilation remains available.</string>
+    <string name="compile_after_detail">Omits installation-time dexopt. After a successful installation, the app is compiled in the background using the CPU limit.</string>
+    <string name="cpu_limit">Compilation CPU limit</string>
+    <string name="cpu_default">Default</string>
+    <string name="vector_required">Enable the module for Android System in Vector and reload the framework once.</string>
+    <string name="vector_connected">Connected to %1$s</string>
+    <string name="galaxy_required">The installation hook requires a compatible Galaxy.</string>
+    <string name="applying_mode">Applying setting…</string>
+    <string name="mode_error">Could not apply the setting. CPU limits require root access and resetprop.</string>
+    <string name="search_apps">Search apps</string>
+    <string name="refresh_apps">Refresh</string>
+    <string name="compile_all">Compile all</string>
+    <string name="compile_one">Compile</string>
+    <string name="compile_named">Compile %1$s</string>
+    <string name="stop_compile">Stop after current app</string>
+    <string name="compiling_status">%1$d of %2$d · %3$s</string>
+    <string name="reading_apps">Reading installed apps…</string>
+    <string name="root_required">Grant root access and tap Refresh to read compilation status.</string>
+    <string name="art_read_failed">Could not read compilation status. Tap Refresh to try again.</string>
+    <string name="compile_stopped">Stopped · Succeeded %1$d · Failed %2$d</string>
+    <string name="compile_finished">Succeeded %1$d · Failed %2$d</string>
+    <string name="no_apps">No matching apps</string>
+    <string name="dex_full">Compiled</string>
+    <string name="dex_profile">Profile compiled</string>
+    <string name="dex_partial">Partially compiled</string>
+    <string name="dex_uncompiled">Not compiled</string>
+    <string name="dex_no_code">No DEX code</string>
+    <string name="dex_unknown">Status unavailable</string>
+    <plurals name="visible_apps">
+        <item quantity="one">%d app</item>
+        <item quantity="other">%d apps</item>
+    </plurals>
+    <string name="cpu_install_label">During installation</string>
+    <string name="cpu_after_label">After installation</string>
+    <string name="cpu_batch_label">Batch compilation</string>
+    <string name="cpu_maximum">%1$d cores (maximum)</string>
+    <string name="cpu_detail">Core limits use separate ART profiles and last until restart. Other operations that use those profiles share their limits. Default restores the previous values.</string>
+    <plurals name="cpu_core_count">
+        <item quantity="one">%d core</item>
+        <item quantity="other">%d cores</item>
+    </plurals>
+</resources>

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/Widget.Material3.CardView.Filled" android:layout_width="match_parent"
+    android:layout_height="wrap_content" android:layout_marginBottom="6dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:gravity="center_vertical" android:orientation="horizontal" android:padding="12dp">
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:orientation="vertical" android:layout_marginEnd="8dp">
+            <TextView android:id="@+id/app_label" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:textAppearance="?attr/textAppearanceTitleMedium" />
+            <TextView android:id="@+id/app_package" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:ellipsize="middle" android:maxLines="2"
+                android:textColor="?attr/colorOnSurfaceVariant" android:textAppearance="?attr/textAppearanceBodySmall" />
+            <TextView android:id="@+id/app_dex_status" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:layout_marginTop="4dp"
+                android:textColor="?attr/colorPrimary" android:textAppearance="?attr/textAppearanceLabelMedium" />
+        </LinearLayout>
+        <com.google.android.material.button.MaterialButton android:id="@+id/compile_one"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="@string/compile_one" />
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

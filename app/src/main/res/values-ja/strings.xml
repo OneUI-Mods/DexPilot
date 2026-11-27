@@ -1,0 +1,52 @@
+<resources>
+    <string name="app_name">DexPilot</string>
+    <string name="app_description">Galaxy のインストールと ART の事前コンパイルを管理するアプリです。</string>
+    <string name="tab_mode">モード</string>
+    <string name="tab_apps">アプリ一覧</string>
+    <string name="install_mode">インストールモード</string>
+    <string name="stock_mode">標準</string>
+    <string name="fast_mode">高速</string>
+    <string name="no_precompile_mode">事前コンパイルなし</string>
+    <string name="compile_after_mode">完了後にコンパイル</string>
+    <string name="stock_detail">ストア、手動 APK、ADB で Android の既定の最適化を使います。</string>
+    <string name="fast_detail">インストール時はコードを検証し、事前コンパイルは通常のバックグラウンド最適化に任せます。</string>
+    <string name="no_precompile_detail">インストール時の DEX 最適化と定期自動コンパイルを省きます。手動コンパイルは使えます。</string>
+    <string name="compile_after_detail">インストール時の DEX 最適化を省き、成功通知の後にアプリを1件ずつバックグラウンドでコンパイルします。</string>
+    <string name="cpu_limit">コンパイルの CPU 制限</string>
+    <string name="cpu_default">既定</string>
+    <string name="vector_required">Vector でモジュールを Android システムに適用し、初回はフレームワークを読み込み直してください。</string>
+    <string name="vector_connected">%1$s に接続済み</string>
+    <string name="galaxy_required">インストールモードは対応する Galaxy で使用できます。</string>
+    <string name="applying_mode">設定を反映中…</string>
+    <string name="mode_error">設定を反映できませんでした。CPU 制限には root 権限と resetprop が必要です。</string>
+    <string name="search_apps">アプリ名・パッケージ名を検索</string>
+    <string name="refresh_apps">再読み込み</string>
+    <string name="compile_all">全てをコンパイル</string>
+    <string name="compile_one">コンパイル</string>
+    <string name="compile_named">%1$s をコンパイル</string>
+    <string name="stop_compile">現在のアプリの後に停止</string>
+    <string name="compiling_status">%1$d / %2$d · %3$s</string>
+    <string name="reading_apps">アプリの状態を読み込み中…</string>
+    <string name="root_required">root 権限を許可して「再読み込み」を押してください。</string>
+    <string name="art_read_failed">コンパイル状態を読み込めませんでした。「再読み込み」で再試行できます。</string>
+    <string name="compile_stopped">停止 · 成功 %1$d 件 · 失敗 %2$d 件</string>
+    <string name="compile_finished">成功 %1$d 件 · 失敗 %2$d 件</string>
+    <string name="no_apps">該当するアプリがありません</string>
+    <string name="dex_full">コンパイル済み</string>
+    <string name="dex_profile">プロファイルに基づきコンパイル済み</string>
+    <string name="dex_partial">一部コンパイル済み</string>
+    <string name="dex_uncompiled">未コンパイル</string>
+    <string name="dex_no_code">DEX コードなし</string>
+    <string name="dex_unknown">状態不明</string>
+    <plurals name="visible_apps">
+        <item quantity="other">%d 件</item>
+    </plurals>
+    <string name="cpu_install_label">インストール時</string>
+    <string name="cpu_after_label">インストール完了後</string>
+    <string name="cpu_batch_label">一括コンパイル</string>
+    <string name="cpu_maximum">%1$dコア（最大）</string>
+    <string name="cpu_detail">処理ごとに CPU 上限を選べます。同じ ART プロファイルを使う Android の処理にも適用されます。再起動まで有効で、「既定」で元の値に戻ります。</string>
+    <plurals name="cpu_core_count">
+        <item quantity="other">%dコア</item>
+    </plurals>
+</resources>

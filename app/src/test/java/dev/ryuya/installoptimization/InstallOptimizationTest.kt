@@ -1,0 +1,114 @@
+package dev.ryuya.installoptimization
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class InstallOptimizationTest {
+    @Test
+    fun installModesPreserveExplicitFiltersAndOtherReasons() {
+        assertEquals(null, InstallMode.STOCK.filter(null, "install", "speed-profile"))
+        assertEquals("verify", InstallMode.FAST.filter(null, "install", "speed-profile"))
+        assertEquals("verify", InstallMode.FAST.filter(null, "install-bulk", "speed-profile"))
+        assertEquals(null, InstallMode.FAST.filter(null, "install-spqr", "speed-profile"))
+        assertEquals("skip", InstallMode.NO_PRECOMPILE.filter(null, "install", "verify"))
+        assertEquals("skip", InstallMode.COMPILE_AFTER.filter(null, "install-bulk", "speed-profile"))
+        assertEquals(null, InstallMode.COMPILE_AFTER.filter("speed", "install", "speed"))
+        assertEquals(null, InstallMode.NO_PRECOMPILE.filter(null, "bg-dexopt", "speed-profile"))
+    }
+
+    @Test
+    fun retainsLegacyFastModeAndTreatsUnknownChoicesAsStandard() {
+        assertEquals(InstallMode.FAST, InstallMode.fromStored(null, true))
+        assertEquals(InstallMode.STOCK, InstallMode.fromStored(null, false))
+        assertEquals(InstallMode.NO_PRECOMPILE, InstallMode.fromStored("no_precompile", true))
+        assertEquals(InstallMode.STOCK, InstallMode.fromStored("unsupported", true))
+    }
+
+    @Test
+    fun schedulesOnlyOneCompilationForSuccessfulSessions() {
+        val sessions = DeferredSessions()
+        assertTrue(sessions.remember(3, 100))
+        assertFalse(sessions.finish(3, false))
+        assertFalse(sessions.finish(3, true))
+        assertTrue(sessions.remember(4, 102))
+        assertTrue(sessions.finish(4, true))
+        assertFalse(sessions.finish(4, true))
+        assertTrue(sessions.remember(5, 103))
+        assertFalse(sessions.hasActive(1_300_000))
+        assertTrue(sessions.finish(6, true, allowUntracked = true))
+        assertFalse(sessions.finish(6, true, allowUntracked = true))
+        assertFalse(sessions.finish(7, false, allowUntracked = true))
+    }
+
+    @Test
+    fun readsThePrimaryAbiAcrossAllSplitsButIgnoresSecondaryDex() {
+        val dump = """
+            [test.full]
+              path: /data/base.apk
+                arm64: [status=speed] [reason=cmdline] [primary-abi]
+                arm: [status=verify] [reason=install]
+            [test.profile]
+              path: /data/base.apk
+                arm64: [status=speed-profile] [reason=install-dm] [primary-abi]
+            [test.partial]
+              path: /data/base.apk
+                arm64: [status=speed-profile] [reason=install] [primary-abi]
+              path: /data/feature.apk
+                arm64: [status=verify] [reason=vdex] [primary-abi]
+            [test.uncompiled]
+              path: /data/base.apk
+                arm64: [status=run-from-apk] [reason=unknown] [primary-abi]
+              known secondary dex files:
+                arm64: [status=speed] [reason=cmdline] [primary-abi]
+            [test.unknown]
+        """.trimIndent()
+        assertEquals(mapOf(
+            "test.full" to DexStatus.FULL,
+            "test.profile" to DexStatus.PROFILE,
+            "test.partial" to DexStatus.PARTIAL,
+            "test.uncompiled" to DexStatus.UNCOMPILED,
+            "test.unknown" to DexStatus.UNKNOWN,
+        ), ArtStatusParser.parse(dump))
+    }
+
+    @Test
+    fun independentCpuProfilesAllowEightAndTenCores() {
+        val baseline = CpuWorkload.entries.associateWith { CpuLimit("", "") }
+        val selection = mapOf(CpuWorkload.INSTALL to 8, CpuWorkload.AFTER_INSTALL to 2, CpuWorkload.BATCH to 10)
+        val plan = CpuProfiles.plan(baseline, selection, (0..9).toList())
+        assertEquals(CpuLimit("8", "0,1,2,3,4,5,6,7"), plan[CpuWorkload.INSTALL])
+        assertEquals(CpuLimit("2", "0,1"), plan[CpuWorkload.AFTER_INSTALL])
+        assertEquals(CpuLimit("10", "0,1,2,3,4,5,6,7,8,9"), plan[CpuWorkload.BATCH])
+        assertEquals(baseline, CpuProfiles.plan(baseline, emptyMap(), (0..9).toList()))
+    }
+
+    @Test
+    fun defaultSlotsDoNotInheritTheBatchCap() {
+        val baseline = CpuWorkload.entries.associateWith { CpuLimit("", "") } +
+            (CpuWorkload.BATCH to CpuLimit("8", "0,1,2,3,4,5,6,7"))
+        val limited = CpuProfiles.plan(baseline, mapOf(CpuWorkload.BATCH to 1), (0..9).toList())
+        assertEquals(CpuLimit("8", "0,1,2,3,4,5,6,7"), limited[CpuWorkload.INSTALL])
+        assertEquals(CpuLimit("8", "0,1,2,3,4,5,6,7"), limited[CpuWorkload.AFTER_INSTALL])
+        assertEquals(CpuLimit("1", "0"), limited[CpuWorkload.BATCH])
+    }
+
+    @Test
+    fun rootCommandWaitDrainsOutputAndReapsTimedOutProcess() {
+        val successful = ProcessBuilder("sh", "-c", "printf success").start()
+        assertEquals("success", RootShell.await(successful, 2).requireSuccess())
+        assertFalse(successful.isAlive)
+
+        val sleeping = ProcessBuilder("sh", "-c", "exec sleep 60").start()
+        assertTrue(runCatching { RootShell.await(sleeping, 0) }.isFailure)
+        assertFalse(sleeping.isAlive)
+    }
+
+    @Test
+    fun cpuRangesAreValidatedAndExpandedWithoutDuplicates() {
+        assertEquals(listOf(0, 1, 4, 5), CpuProfiles.cpuIds("0-1,4,5,5"))
+        assertEquals(emptyList<Int>(), CpuProfiles.cpuIds("0-1000"))
+        assertEquals(emptyList<Int>(), CpuProfiles.cpuIds("0,garbage"))
+    }
+}

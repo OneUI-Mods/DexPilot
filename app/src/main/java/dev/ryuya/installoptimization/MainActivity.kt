@@ -1,0 +1,253 @@
+package dev.ryuya.installoptimization
+
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.isVisible
+import androidx.core.widget.doAfterTextChanged
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.tabs.TabLayout
+import com.google.android.material.textfield.MaterialAutoCompleteTextView
+import com.google.android.material.textfield.TextInputEditText
+
+class MainActivity : AppCompatActivity() {
+    private val app get() = application as InstallOptimizationApplication
+    private var mode = ModeState()
+    private var dex = DexScreen()
+    private var query = ""
+    private lateinit var adapter: InstalledAppAdapter
+    private lateinit var modeSelector: MaterialAutoCompleteTextView
+    private lateinit var cpuSelectors: Map<CpuWorkload, MaterialAutoCompleteTextView>
+    private var cpuOptionMaximum = 0
+    private lateinit var connectionHint: TextView
+    private lateinit var modeDescription: TextView
+    private lateinit var refresh: MaterialButton
+    private lateinit var compileAll: MaterialButton
+    private lateinit var stop: MaterialButton
+    private lateinit var status: TextView
+    private lateinit var progress: LinearProgressIndicator
+
+    private val modes = InstallMode.entries
+    private val modeLabels = listOf(R.string.stock_mode, R.string.fast_mode, R.string.no_precompile_mode, R.string.compile_after_mode)
+    private val modeDescriptions = listOf(
+        R.string.stock_detail, R.string.fast_detail, R.string.no_precompile_detail, R.string.compile_after_detail,
+    )
+    private val cpuViews = mapOf(
+        CpuWorkload.INSTALL to (R.id.cpu_install_layout to R.id.cpu_install),
+        CpuWorkload.AFTER_INSTALL to (R.id.cpu_after_layout to R.id.cpu_after),
+        CpuWorkload.BATCH to (R.id.cpu_batch_layout to R.id.cpu_batch),
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        val light = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.screen)) { view, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+
+        modeSelector = findViewById(R.id.mode_selector)
+        modeSelector.setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, modeLabels.map(::getString)))
+        modeDescription = findViewById(R.id.mode_description)
+        cpuSelectors = cpuViews.mapValues { (workload, ids) ->
+            findViewById<MaterialAutoCompleteTextView>(ids.second).apply {
+                setOnItemClickListener { _, _, position, _ -> app.selectCpuCores(workload, position) }
+            }
+        }
+        connectionHint = findViewById(R.id.framework_status)
+        refresh = findViewById(R.id.reload_apps)
+        compileAll = findViewById(R.id.compile_all)
+        stop = findViewById(R.id.cancel_compile)
+        status = findViewById(R.id.apps_status)
+        progress = findViewById(R.id.compile_progress)
+        adapter = InstalledAppAdapter { if (!mode.saving) app.dexopt.compileApp(it) }
+
+        modeSelector.setOnItemClickListener { _, _, position, _ -> app.selectMode(modes[position]) }
+        findViewById<RecyclerView>(R.id.installed_apps).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            adapter = this@MainActivity.adapter
+        }
+        findViewById<TextInputEditText>(R.id.app_search).doAfterTextChanged { text ->
+            query = text?.toString()?.trim().orEmpty()
+            renderApps()
+        }
+        refresh.setOnClickListener { if (!mode.saving) app.dexopt.refresh() }
+        compileAll.setOnClickListener { if (!mode.saving) app.dexopt.compileAll() }
+        stop.setOnClickListener {
+            app.dexopt.stopAfterCurrent()
+            it.isEnabled = false
+        }
+
+        val modePanel = findViewById<View>(R.id.mode_panel)
+        val appsPanel = findViewById<View>(R.id.apps_panel)
+        fun show(position: Int) {
+            modePanel.isVisible = position == 0
+            appsPanel.isVisible = position == 1
+            if (position == 1) app.dexopt.ensureLoaded()
+        }
+        val tabs = findViewById<TabLayout>(R.id.tabs)
+        tabs.addTab(tabs.newTab().setText(R.string.tab_mode))
+        tabs.addTab(tabs.newTab().setText(R.string.tab_apps))
+        tabs.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab) = show(tab.position)
+            override fun onTabUnselected(tab: TabLayout.Tab) = Unit
+            override fun onTabReselected(tab: TabLayout.Tab) = Unit
+        })
+        val initialTab = savedInstanceState?.getInt("tab", 0) ?: 0
+        tabs.selectTab(tabs.getTabAt(initialTab))
+        show(initialTab)
+
+        app.mode.observe(this) {
+            mode = it
+            renderMode()
+            renderApps()
+        }
+        app.dexopt.state.observe(this) {
+            dex = it
+            renderMode()
+            renderApps()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt("tab", findViewById<TabLayout>(R.id.tabs).selectedTabPosition)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun renderMode() {
+        val supported = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+        val connected = supported && mode.framework != null && !mode.saving
+        val modeIndex = mode.selection.ordinal
+        modeSelector.setText(getString(modeLabels[modeIndex]), false)
+        modeDescription.setText(modeDescriptions[modeIndex])
+        findViewById<View>(R.id.mode_selector_layout).isEnabled = connected
+        modeSelector.isEnabled = connected
+        renderCpuOptions(connected && !dex.busy)
+        connectionHint.text = when {
+            !supported -> getString(R.string.galaxy_required)
+            mode.saving -> getString(R.string.applying_mode)
+            mode.error -> getString(R.string.mode_error)
+            mode.framework == null -> getString(R.string.vector_required)
+            else -> getString(R.string.vector_connected, mode.framework)
+        }
+    }
+
+    private fun renderCpuOptions(enabled: Boolean) {
+        val maximum = maxOf(mode.cpu.maximum, mode.cpu.limits.values.maxOrNull() ?: 0)
+        if (cpuOptionMaximum != maximum) {
+            cpuOptionMaximum = maximum
+            val labels = (0..maximum).map(::cpuLabel)
+            cpuSelectors.values.forEach {
+                it.setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, labels))
+            }
+        }
+        cpuSelectors.forEach { (workload, selector) ->
+            findViewById<View>(cpuViews.getValue(workload).first).isEnabled = enabled
+            selector.isEnabled = enabled
+            selector.setText(cpuLabel(mode.cpu.count(workload)), false)
+        }
+    }
+
+    private fun cpuLabel(count: Int): String = when (count) {
+        0 -> getString(R.string.cpu_default)
+        cpuOptionMaximum -> getString(R.string.cpu_maximum, count)
+        else -> resources.getQuantityString(R.plurals.cpu_core_count, count, count)
+    }
+
+    private fun renderApps() {
+        val ready = dex.rootReady && !dex.busy && !mode.saving
+        val visible = dex.apps.filter {
+            query.isEmpty() || it.label.contains(query, ignoreCase = true) ||
+                it.packageName.contains(query, ignoreCase = true)
+        }.map { AppRow(it, ready && it.canCompile) }
+        adapter.submitList(visible)
+        refresh.isEnabled = !dex.busy && !mode.saving
+        compileAll.isEnabled = ready && dex.apps.any { it.canCompile }
+        stop.isVisible = (dex.progress?.total ?: 0) > 1
+        if (!stop.isVisible) stop.isEnabled = true
+        progress.isVisible = dex.busy
+        val work = dex.progress
+        if (work == null) {
+            if (!progress.isIndeterminate) progress.isIndeterminate = true
+        } else {
+            if (progress.isIndeterminate) progress.isIndeterminate = false
+            progress.max = work.total
+            progress.progress = work.done
+        }
+        val summary = dex.summary
+        status.text = when {
+            work != null -> getString(R.string.compiling_status, work.done + 1, work.total, work.label)
+            dex.busy -> getString(R.string.reading_apps)
+            dex.issue == DexIssue.ROOT_REQUIRED -> getString(R.string.root_required)
+            dex.issue == DexIssue.READ_FAILED -> getString(R.string.art_read_failed)
+            summary != null && summary.cancelled ->
+                getString(R.string.compile_stopped, summary.succeeded, summary.failed)
+            summary != null -> getString(R.string.compile_finished, summary.succeeded, summary.failed)
+            visible.isEmpty() -> getString(R.string.no_apps)
+            else -> resources.getQuantityString(R.plurals.visible_apps, visible.size, visible.size)
+        }
+    }
+}
+
+internal data class AppRow(val app: InstalledApp, val allowCompilation: Boolean)
+
+internal class InstalledAppAdapter(private val compile: (String) -> Unit) :
+    ListAdapter<AppRow, InstalledAppAdapter.Holder>(object : DiffUtil.ItemCallback<AppRow>() {
+        override fun areItemsTheSame(oldItem: AppRow, newItem: AppRow): Boolean =
+            oldItem.app.packageName == newItem.app.packageName
+
+        override fun areContentsTheSame(oldItem: AppRow, newItem: AppRow): Boolean = oldItem == newItem
+    }) {
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder =
+        Holder(LayoutInflater.from(parent.context).inflate(R.layout.installed_app_row, parent, false))
+
+    override fun onBindViewHolder(holder: Holder, position: Int) = holder.bind(getItem(position))
+
+    inner class Holder(view: View) : RecyclerView.ViewHolder(view) {
+        private val label: TextView = view.findViewById(R.id.app_label)
+        private val name: TextView = view.findViewById(R.id.app_package)
+        private val status: TextView = view.findViewById(R.id.app_dex_status)
+        private val action: MaterialButton = view.findViewById(R.id.compile_one)
+
+        fun bind(row: AppRow) {
+            label.text = row.app.label
+            name.text = row.app.packageName
+            status.setText(when (row.app.status) {
+                DexStatus.FULL -> R.string.dex_full
+                DexStatus.PROFILE -> R.string.dex_profile
+                DexStatus.PARTIAL -> R.string.dex_partial
+                DexStatus.UNCOMPILED -> R.string.dex_uncompiled
+                DexStatus.NO_DEX -> R.string.dex_no_code
+                DexStatus.UNKNOWN -> R.string.dex_unknown
+            })
+            action.isVisible = row.app.canCompile
+            action.isEnabled = row.allowCompilation
+            action.contentDescription = action.context.getString(R.string.compile_named, row.app.label)
+            action.setOnClickListener {
+                val item = currentList.getOrNull(bindingAdapterPosition)
+                if (item?.allowCompilation == true) compile(item.app.packageName)
+            }
+        }
+    }
+}

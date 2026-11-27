@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/screen" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical">
+    <com.google.android.material.appbar.MaterialToolbar
+        android:layout_width="match_parent" android:layout_height="?attr/actionBarSize"
+        app:title="@string/app_name" />
+    <com.google.android.material.tabs.TabLayout
+        android:id="@+id/tabs" android:layout_width="match_parent" android:layout_height="wrap_content" />
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <ScrollView android:id="@+id/mode_panel" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:clipToPadding="false">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:padding="16dp">
+            <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.Material3.CardView.Filled" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginBottom="12dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:padding="16dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="@string/install_mode" android:accessibilityHeading="true"
+                    android:textAppearance="?attr/textAppearanceTitleLarge" />
+                <com.google.android.material.textfield.TextInputLayout
+                    android:id="@+id/mode_selector_layout"
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp">
+                    <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                        android:id="@+id/mode_selector"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:inputType="none" android:saveEnabled="false"/>
+                </com.google.android.material.textfield.TextInputLayout>
+                <TextView android:id="@+id/mode_description" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" android:text="@string/stock_detail"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+            <com.google.android.material.card.MaterialCardView
+            style="@style/Widget.Material3.CardView.Filled" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginBottom="12dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="vertical" android:padding="16dp">
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="@string/cpu_limit" android:accessibilityHeading="true"
+                    android:textAppearance="?attr/textAppearanceTitleLarge" />
+                <com.google.android.material.textfield.TextInputLayout
+                    android:id="@+id/cpu_install_layout"
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" android:hint="@string/cpu_install_label">
+                    <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                        android:id="@+id/cpu_install"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:inputType="none" android:saveEnabled="false"/>
+                </com.google.android.material.textfield.TextInputLayout>
+                <com.google.android.material.textfield.TextInputLayout
+                    android:id="@+id/cpu_after_layout"
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" android:hint="@string/cpu_after_label">
+                    <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                        android:id="@+id/cpu_after"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:inputType="none" android:saveEnabled="false"/>
+                </com.google.android.material.textfield.TextInputLayout>
+                <com.google.android.material.textfield.TextInputLayout
+                    android:id="@+id/cpu_batch_layout"
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" android:hint="@string/cpu_batch_label">
+                    <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                        android:id="@+id/cpu_batch"
+                        android:layout_width="match_parent" android:layout_height="wrap_content"
+                        android:inputType="none" android:saveEnabled="false"/>
+                </com.google.android.material.textfield.TextInputLayout>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" android:text="@string/cpu_detail"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+            <TextView android:id="@+id/framework_status" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:accessibilityLiveRegion="polite"
+                android:textAppearance="?attr/textAppearanceBodyMedium" android:text="@string/vector_required" />
+            </LinearLayout>
+        </ScrollView>
+        <LinearLayout android:id="@+id/apps_panel" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:orientation="vertical" android:visibility="gone"
+            android:paddingHorizontal="12dp" android:paddingTop="12dp">
+            <com.google.android.material.textfield.TextInputLayout
+                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:hint="@string/search_apps" app:endIconMode="clear_text">
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/app_search" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:inputType="text"
+                    android:imeOptions="actionDone" android:maxLines="1" />
+            </com.google.android.material.textfield.TextInputLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:layout_marginTop="4dp">
+                <com.google.android.material.button.MaterialButton
+                        android:id="@+id/reload_apps"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp" android:layout_height="wrap_content"
+                        android:layout_weight="1" android:minWidth="0dp"
+                        android:text="@string/refresh_apps" android:textAllCaps="false" />
+                <Space android:layout_width="8dp" android:layout_height="1dp"/>
+                <com.google.android.material.button.MaterialButton
+                        android:id="@+id/compile_all"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="0dp" android:layout_height="wrap_content"
+                        android:layout_weight="1" android:minWidth="0dp"
+                        android:text="@string/compile_all" android:textAllCaps="false" />
+            </LinearLayout>
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/cancel_compile" style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="@string/stop_compile" android:visibility="gone"/>
+            <TextView android:id="@+id/apps_status" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:accessibilityLiveRegion="polite"
+                android:paddingVertical="6dp" android:textAppearance="?attr/textAppearanceBodyMedium"/>
+            <com.google.android.material.progressindicator.LinearProgressIndicator
+                android:id="@+id/compile_progress" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:indeterminate="true" android:visibility="gone"/>
+            <androidx.recyclerview.widget.RecyclerView android:id="@+id/installed_apps"
+                android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+                android:clipToPadding="false" android:paddingTop="4dp" android:paddingBottom="8dp"/>
+        </LinearLayout>
+    </FrameLayout>
+</LinearLayout>
