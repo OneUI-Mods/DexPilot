@@ -4,10 +4,10 @@
 
 A Vector module for Galaxy devices running Android 17. Scope it to Android System and reload the framework once. Subsequent changes are made in the app.
 
-- **Fast** uses the ART `verify` filter when an ordinary install would use the default `speed-profile` filter. It applies across stores, local APKs and ADB. First launch can take longer.
+- **Fast** skips install-time dexopt for ordinary installs and leaves later optimization to Android. It applies across stores, local APKs and ADB. First launch can take longer.
 - **No ahead-of-time compilation** omits installation-time dexopt and regular background compilation.
-- **Compile after installation** queues the app's primary DEX after a successful install and compiles it in the background once active installs finish.
-- **Apps** shows primary-ABI dexopt status for installed apps. Manual compilation requests `speed` for primary DEX. A batch can stop after the current app.
+- **Compile after installation** compiles primary DEX in the background after a successful install. A new install interrupts one compilation when two are running. The interrupted compilation retries once installs finish. APKs without code are skipped. When CPU load and thermal conditions allow, up to two apps compile at once within the configured after-install CPU limit. Modules that declare automatic Vector hot reload, and API 102 or later modules with one Java entry point that can be reloaded manually, are exempt.
+- **Apps** shows primary-ABI dexopt status for installed apps. Search by app or package name and filter by compilation status. Manual compilation requests `speed` for primary DEX. The batch for partially compiled and uncompiled apps includes every app in those two states. A batch can stop after the current app.
 - **Registration boost** is optional. On supported Galaxy firmware, it widens CPU eligibility only for the registration thread and only when recent CPU samples show spare capacity.
 - **Skip thermal install standby** skips the wait of up to 10 seconds that Samsung adds before installation when the device is warm. It is off by default.
 - **Speed up package settings writes** merges queued full saves and reuses Linux group IDs for shared UIDs within a single package list write on compatible firmware. On the SM-S948Q BZI9 build, it also reuses the previous write’s results when the relevant permission data matches and copies the intent filter index in bulk during registration. It is off by default.

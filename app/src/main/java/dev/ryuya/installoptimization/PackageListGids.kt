@@ -1,11 +1,15 @@
 package dev.ryuya.installoptimization
 
 import android.os.Build
+import android.os.Handler
 import android.util.ArrayMap
 import android.util.SparseArray
+import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 internal class GidSnapshotMemo(private val readState: () -> Any?) {
     private var state: Any? = null
@@ -55,6 +59,12 @@ internal class GidSaveResults(
         }
     }
 
+    // Scope replaces this cache whenever the immutable AccessState identity changes.
+    fun getInCurrentGeneration(uid: Int): IntArray? = results[uid]?.let {
+        reused++
+        it.value.copyOf()
+    }
+
     fun get(uid: Int, flags: Any?): IntArray? {
         results[uid]?.takeIf { it.flags === flags }?.let {
             reused++
@@ -88,6 +98,43 @@ internal class PackageListGids private constructor(
 
     fun clearHistory() {
         lastSave = null
+    }
+
+    inner class Warmup(
+        val validated: Method,
+        private val pm: Field,
+        private val provider: Field,
+        private val handler: Field,
+    ) {
+        fun prepare(session: Any): Boolean {
+            val cache = incremental ?: return false
+            val manager = pm.get(session)
+            val receiver = provider.get(manager) ?: return false
+            val service = serviceFor(receiver) ?: return false
+            val checker = accessService.get(service) ?: return false
+            val current = state.get(checker) ?: return false
+            return cache.prepare(current, handler.get(manager) as Handler)
+        }
+    }
+
+    fun resolveWarmup(loader: ClassLoader): Warmup? {
+        if (incremental == null) return null
+        return runCatching {
+            val session = loader.loadClass("com.android.server.pm.PackageInstallerSession")
+            val validated = session.getDeclaredMethod("streamValidateAndCommit")
+            val pm = session.getDeclaredField("mPm").apply { isAccessible = true }
+            val provider = pm.type.getDeclaredField("mPermissionManager").apply { isAccessible = true }
+            val handler = pm.type.getDeclaredField("mBackgroundHandler").apply { isAccessible = true }
+            check(validated.returnType == Boolean::class.javaPrimitiveType)
+            check(outer.declaringClass.isAssignableFrom(provider.type))
+            check(Handler::class.java.isAssignableFrom(handler.type))
+            Warmup(validated, pm, provider, handler)
+        }.getOrNull()
+    }
+
+    private fun serviceFor(receiver: Any): Any? {
+        val owner = outer.get(receiver) ?: return null
+        return implementation.get(owner)?.takeIf(accessService.declaringClass::isInstance)
     }
 
     inner class Scope(reusePrevious: Boolean = true) {
@@ -124,6 +171,7 @@ internal class PackageListGids private constructor(
                 val snapshot = view
                 val memo = results
                 if (snapshot != null && memo != null) {
+                    memo.getInCurrentGeneration(uid)?.let { return it }
                     val flags = runCatching { snapshot.flags(uid) }
                     if (flags.isSuccess) {
                         val key = flags.getOrNull()
@@ -146,11 +194,7 @@ internal class PackageListGids private constructor(
         }
 
         private fun connect(receiver: Any) {
-            permissionService = runCatching {
-                val owner = outer.get(receiver) ?: return@runCatching null
-                val service = implementation.get(owner) ?: return@runCatching null
-                service.takeIf(accessService.declaringClass::isInstance)
-            }.getOrNull()
+            permissionService = runCatching { serviceFor(receiver) }.getOrNull()
             checker = runCatching { permissionService?.let(accessService::get) }.getOrNull()
             fallback = checker?.let { GidSnapshotMemo(::readState) }
         }
@@ -188,9 +232,46 @@ internal class PackageListGids private constructor(
             }
         }
 
-        fun open(state: Any, service: Any): View {
-            val allPermissions = permissionMap.get(permissions.invoke(system.invoke(state))) as ArrayMap<*, *>
-            val definitions = buildMap {
+        private class PermissionDefinitions(
+            val source: WeakReference<ArrayMap<*, *>>,
+            val data: Map<String, PermissionGidDefinition>,
+        )
+
+        private val lastDefinitions = AtomicReference<PermissionDefinitions?>()
+        private val warmupQueued = AtomicBoolean()
+
+        // Mutating permissions in a new AccessState copies the underlying map first.
+        private fun permissionMapOf(state: Any): ArrayMap<*, *> =
+            permissionMap.get(permissions.invoke(system.invoke(state))) as ArrayMap<*, *>
+
+        fun prepare(state: Any, handler: Handler): Boolean {
+            val permissions = permissionMapOf(state)
+            val previous = lastDefinitions.get()
+            if (previous?.source?.get() === permissions || !warmupQueued.compareAndSet(false, true)) return false
+            val posted = handler.post {
+                try {
+                    if (lastDefinitions.get() === previous) {
+                        val results = runCatching { buildDefinitions(permissions) }.getOrNull() ?: return@post
+                        lastDefinitions.compareAndSet(previous, PermissionDefinitions(WeakReference(permissions), results))
+                    }
+                } finally {
+                    warmupQueued.set(false)
+                }
+            }
+            if (!posted) warmupQueued.set(false)
+            return posted
+        }
+
+        private fun definitionsFor(allPermissions: ArrayMap<*, *>): Map<String, PermissionGidDefinition> {
+            val previous = lastDefinitions.get()
+            if (previous?.source?.get() === allPermissions) return previous.data
+            val definitions = buildDefinitions(allPermissions)
+            lastDefinitions.set(PermissionDefinitions(WeakReference(allPermissions), definitions))
+            return definitions
+        }
+
+        private fun buildDefinitions(allPermissions: ArrayMap<*, *>): Map<String, PermissionGidDefinition> =
+            buildMap {
                 for (index in 0 until allPermissions.size) {
                     val permission = allPermissions.valueAt(index)
                     val groups = permissionGids.get(permission) as IntArray
@@ -200,8 +281,10 @@ internal class PackageListGids private constructor(
                     }
                 }
             }
+        fun open(state: Any, service: Any): View {
+            val allPermissions = permissionMapOf(state)
             val gids = globalGids.get(systemConfig.get(service)) as IntArray
-            return View(definitions, gids.copyOf(), array.get(users.invoke(state)) as SparseArray<*>)
+            return View(definitionsFor(allPermissions), gids.copyOf(), array.get(users.invoke(state)) as SparseArray<*>)
         }
 
         companion object {

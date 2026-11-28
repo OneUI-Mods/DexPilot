@@ -14,6 +14,9 @@
             <TextView android:id="@+id/app_dex_status" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:layout_marginTop="4dp"
                 android:textColor="?attr/colorPrimary" android:textAppearance="?attr/textAppearanceLabelMedium" />
+            <TextView android:id="@+id/app_dex_restriction" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:layout_marginTop="4dp" android:visibility="gone"
+                android:textColor="?attr/colorOnSurfaceVariant" android:textAppearance="?attr/textAppearanceBodySmall" />
         </LinearLayout>
         <com.google.android.material.button.MaterialButton android:id="@+id/compile_one"
             style="@style/Widget.Material3.Button.OutlinedButton"

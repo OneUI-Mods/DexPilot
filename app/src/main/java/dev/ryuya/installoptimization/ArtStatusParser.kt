@@ -2,6 +2,8 @@ package dev.ryuya.installoptimization
 
 internal enum class DexStatus { FULL, PROFILE, PARTIAL, UNCOMPILED, NO_DEX, UNKNOWN }
 
+internal enum class CompileResult { COMPILED, UNCHANGED, FAILED }
+
 internal object ArtStatusParser {
     private val packageHeader = Regex("^\\[([A-Za-z0-9_.]+)]$")
     private val filter = Regex("\\[status=([a-z0-9-]+)]")
@@ -31,6 +33,22 @@ internal object ArtStatusParser {
             }
         }
         return entries.mapValues { (_, filters) -> summarize(filters) }
+    }
+
+    private val actualFilter = Regex("actualCompilerFilter=([a-z0-9-]+)(?=[,}\\s])")
+    private val performed = Regex("(?:^|[,\\s])status=PERFORMED(?=[,}\\s])")
+
+    fun compileResult(output: String): CompileResult {
+        val finalStatus = output.lineSequence().lastOrNull { it.trimStart().startsWith("Final Status:") }
+            ?.substringAfter(':')?.trim()
+        return when (finalStatus) {
+            "SKIPPED" -> CompileResult.UNCHANGED
+            "PERFORMED" -> if (output.lineSequence().any { line ->
+                    performed.containsMatchIn(line) &&
+                        actualFilter.find(line)?.groupValues?.get(1)?.let { it in full || it in profile } == true
+                }) CompileResult.COMPILED else CompileResult.UNCHANGED
+            else -> CompileResult.FAILED
+        }
     }
 
     private fun summarize(filters: List<String>): DexStatus = when {

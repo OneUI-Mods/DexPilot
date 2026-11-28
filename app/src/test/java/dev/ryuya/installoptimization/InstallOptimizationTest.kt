@@ -9,8 +9,12 @@ class InstallOptimizationTest {
     @Test
     fun installModesPreserveExplicitFiltersAndOtherReasons() {
         assertEquals(null, InstallMode.STOCK.filter(null, "install", "speed-profile"))
-        assertEquals("verify", InstallMode.FAST.filter(null, "install", "speed-profile"))
-        assertEquals("verify", InstallMode.FAST.filter(null, "install-bulk", "speed-profile"))
+        assertEquals("skip", InstallMode.FAST.filter(null, "install", "speed-profile"))
+        assertEquals("skip", InstallMode.FAST.filter(null, "install-bulk", "speed-profile"))
+        assertEquals("skip", InstallMode.FAST.filter(null, "install", "verify"))
+        assertEquals(null, InstallMode.FAST.filter("verify", "install", "verify"))
+        assertEquals(null, InstallMode.FAST.filter(null, "install", "speed"))
+        assertEquals(null, InstallMode.FAST.filter(null, "bg-dexopt", "speed-profile"))
         assertEquals(null, InstallMode.FAST.filter(null, "install-spqr", "speed-profile"))
         assertEquals("skip", InstallMode.NO_PRECOMPILE.filter(null, "install", "verify"))
         assertEquals("skip", InstallMode.COMPILE_AFTER.filter(null, "install-bulk", "speed-profile"))
@@ -65,6 +69,48 @@ class InstallOptimizationTest {
         window.finish(2, 2_000, queuedCompilation = true)
         assertEquals(1L, window.remaining(10_999))
         assertEquals(0L, window.remaining(11_000))
+    }
+
+    @Test
+    fun combinesSearchTermsAndCompilationState() {
+        val app = InstalledApp("dev.example.demo", "検索 Demo App", DexStatus.UNCOMPILED)
+        assertTrue(app.matches(appSearchTerms("  検索\u3000EXAMPLE\tAPP  "), DexStatus.UNCOMPILED))
+        assertFalse(app.matches(appSearchTerms("検索 missing"), null))
+        assertFalse(app.matches(appSearchTerms("Demo"), DexStatus.FULL))
+        assertTrue(app.matches(appSearchTerms("   "), null))
+        assertTrue(app.matches(appSearchTerms(null), DexStatus.UNCOMPILED))
+        DexStatus.entries.forEach { status ->
+            assertEquals(status == DexStatus.UNCOMPILED, app.matches(emptyList(), status))
+        }
+    }
+
+    @Test
+    fun batchForIncompleteAppsIncludesOnlyPartialAndUncompiledStates() {
+        val installed = DexStatus.entries.map { InstalledApp("dev.example." + it.name, it.name, it) }
+        assertEquals(
+            listOf(DexStatus.PARTIAL, DexStatus.UNCOMPILED),
+            installed.filter { it.canCompilePartialOrUncompiled }.map { it.status },
+        )
+    }
+
+    @Test
+    fun verificationOnlyAppsAreExcludedFromManualAndBatchCompilation() {
+        for (restriction in DexRestriction.entries) {
+            val app = InstalledApp("dev.example.demo", "Demo", DexStatus.UNCOMPILED, restriction)
+            assertFalse(app.canCompile)
+            assertFalse(app.canCompilePartialOrUncompiled)
+        }
+    }
+
+    @Test
+    fun compilationResultSeparatesAotFromVerificationAndSkippedRuns() {
+        val speed = "DexContainerFileDexoptResult{primaryAbi=true, actualCompilerFilter=speed, status=PERFORMED}"
+        val verify = speed.replace("speed", "verify")
+        assertEquals(CompileResult.COMPILED, ArtStatusParser.compileResult("$speed\nFinal Status: PERFORMED"))
+        assertEquals(CompileResult.UNCHANGED, ArtStatusParser.compileResult("$verify\nFinal Status: PERFORMED"))
+        assertEquals(CompileResult.UNCHANGED, ArtStatusParser.compileResult("Final Status: SKIPPED"))
+        assertEquals(CompileResult.FAILED, ArtStatusParser.compileResult("Final Status: CANCELLED"))
+        assertEquals(CompileResult.FAILED, ArtStatusParser.compileResult("Final Status: FAILED"))
     }
 
     @Test

@@ -17,12 +17,12 @@ internal object RootShell {
     fun available(): Boolean =
         runCatching { run("exec id -u", 45).requireSuccess().trim() == "0" }.getOrDefault(false)
 
-    fun compile(packageName: String, commandPriority: String?): Boolean {
+    fun compile(packageName: String, commandPriority: String?): CompileResult {
         require(packagePattern.matches(packageName))
         require(commandPriority == null || CpuWorkload.entries.any { it.commandPriority == commandPriority })
         val priority = commandPriority?.let { " -p $it" }.orEmpty()
-        val result = run("exec cmd package compile -m speed --primary-dex$priority $packageName", 900)
-        return result.code == 0 && result.output.lineSequence().any { it.trim() == "Success" }
+        val result = run("exec cmd package compile -m speed --primary-dex -v$priority $packageName", 900)
+        return if (result.code == 0) ArtStatusParser.compileResult(result.output) else CompileResult.FAILED
     }
 
     fun run(command: String, timeoutSeconds: Long = 25): Result {

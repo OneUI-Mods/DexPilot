@@ -12,7 +12,7 @@ internal enum class InstallMode(val key: String) {
         if (explicit != null || (reason != "install" && !reason.startsWith("install-"))) return null
         return when (this) {
             STOCK -> null
-            FAST -> if (reason in ordinary && stock == "speed-profile") "verify" else null
+            FAST -> if (reason in ordinary && stock in fastInstallFilters) "skip" else null
             NO_PRECOMPILE, COMPILE_AFTER -> "skip"
         }
     }
@@ -23,6 +23,7 @@ internal enum class InstallMode(val key: String) {
         const val LEGACY_FAST = "prefer_fast_install"
         const val CPU_THREADS = "limited_dexopt_threads"
         const val CPU_SET = "limited_dexopt_cpu_set"
+        private val fastInstallFilters = setOf("verify", "speed-profile")
         private val ordinary = setOf("install", "install-bulk", "install-bulk-secondary")
 
         fun fromStored(key: String?, legacyFast: Boolean): InstallMode =

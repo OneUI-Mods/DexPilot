@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -29,7 +30,9 @@ class MainActivity : AppCompatActivity() {
     private val app get() = application as InstallOptimizationApplication
     private var mode = ModeState()
     private var dex = DexScreen()
-    private var query = ""
+    private var searchTerms = emptyList<String>()
+    private var statusFilter: DexStatus? = null
+    private lateinit var recycler: RecyclerView
     private lateinit var adapter: InstalledAppAdapter
     private lateinit var modeSelector: MaterialAutoCompleteTextView
     private lateinit var registrationBoost: MaterialSwitch
@@ -41,10 +44,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeDescription: TextView
     private lateinit var refresh: MaterialButton
     private lateinit var compileAll: MaterialButton
+    private lateinit var compilePartialAndUncompiled: MaterialButton
     private lateinit var stop: MaterialButton
     private lateinit var status: TextView
     private lateinit var progress: LinearProgressIndicator
 
+    private val dexFilters: List<DexStatus?> = listOf(null) + DexStatus.entries
     private val modes = InstallMode.entries
     private val modeLabels = listOf(R.string.stock_mode, R.string.fast_mode, R.string.no_precompile_mode, R.string.compile_after_mode)
     private val modeDescriptions = listOf(
@@ -93,22 +98,48 @@ class MainActivity : AppCompatActivity() {
         connectionHint = findViewById(R.id.framework_status)
         refresh = findViewById(R.id.reload_apps)
         compileAll = findViewById(R.id.compile_all)
+        compilePartialAndUncompiled = findViewById(R.id.compile_partial_uncompiled)
         stop = findViewById(R.id.cancel_compile)
         status = findViewById(R.id.apps_status)
         progress = findViewById(R.id.compile_progress)
         adapter = InstalledAppAdapter { if (!mode.saving) app.dexopt.compileApp(it) }
 
         modeSelector.setOnItemClickListener { _, _, position, _ -> app.selectMode(modes[position]) }
-        findViewById<RecyclerView>(R.id.installed_apps).apply {
+        recycler = findViewById<RecyclerView>(R.id.installed_apps).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = this@MainActivity.adapter
         }
-        findViewById<TextInputEditText>(R.id.app_search).doAfterTextChanged { text ->
-            query = text?.toString()?.trim().orEmpty()
-            renderApps()
+        findViewById<TextInputEditText>(R.id.app_search).apply {
+            searchTerms = appSearchTerms(text)
+            doAfterTextChanged { text ->
+                searchTerms = appSearchTerms(text)
+                renderApps(resetScroll = true)
+            }
+            setOnEditorActionListener { view, action, _ ->
+                if (action != EditorInfo.IME_ACTION_SEARCH) {
+                    false
+                } else {
+                    WindowCompat.getInsetsController(window, view).hide(WindowInsetsCompat.Type.ime())
+                    view.clearFocus()
+                    true
+                }
+            }
+        }
+        statusFilter = DexStatus.entries.firstOrNull { it.name == savedInstanceState?.getString("dex_filter") }
+        findViewById<MaterialAutoCompleteTextView>(R.id.app_status_filter).apply {
+            val labels = dexFilters.map { getString(it?.displayLabel ?: R.string.filter_all_apps) }
+            setAdapter(ArrayAdapter(this@MainActivity, android.R.layout.simple_list_item_1, labels))
+            setText(getString(statusFilter?.displayLabel ?: R.string.filter_all_apps), false)
+            setOnItemClickListener { _, _, position, _ ->
+                statusFilter = dexFilters[position]
+                renderApps(resetScroll = true)
+            }
         }
         refresh.setOnClickListener { if (!mode.saving) app.dexopt.refresh() }
         compileAll.setOnClickListener { if (!mode.saving) app.dexopt.compileAll() }
+        compilePartialAndUncompiled.setOnClickListener {
+            if (!mode.saving) app.dexopt.compilePartialAndUncompiled()
+        }
         stop.setOnClickListener {
             app.dexopt.stopAfterCurrent()
             it.isEnabled = false
@@ -147,6 +178,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("tab", findViewById<TabLayout>(R.id.tabs).selectedTabPosition)
+        outState.putString("dex_filter", statusFilter?.name)
         super.onSaveInstanceState(outState)
     }
 
@@ -200,15 +232,15 @@ class MainActivity : AppCompatActivity() {
         else -> resources.getQuantityString(R.plurals.cpu_core_count, count, count)
     }
 
-    private fun renderApps() {
+    private fun renderApps(resetScroll: Boolean = false) {
         val ready = dex.rootReady && !dex.busy && !mode.saving
-        val visible = dex.apps.filter {
-            query.isEmpty() || it.label.contains(query, ignoreCase = true) ||
-                it.packageName.contains(query, ignoreCase = true)
-        }.map { AppRow(it, ready && it.canCompile) }
+        val visible = dex.apps.filter { it.matches(searchTerms, statusFilter) }
+            .map { AppRow(it, ready && it.canCompile) }
+        if (resetScroll) recycler.scrollToPosition(0)
         adapter.submitList(visible)
         refresh.isEnabled = !dex.busy && !mode.saving
         compileAll.isEnabled = ready && dex.apps.any { it.canCompile }
+        compilePartialAndUncompiled.isEnabled = ready && dex.apps.any { it.canCompilePartialOrUncompiled }
         stop.isVisible = (dex.progress?.total ?: 0) > 1
         if (!stop.isVisible) stop.isEnabled = true
         progress.isVisible = dex.busy
@@ -227,13 +259,23 @@ class MainActivity : AppCompatActivity() {
             dex.issue == DexIssue.ROOT_REQUIRED -> getString(R.string.root_required)
             dex.issue == DexIssue.READ_FAILED -> getString(R.string.art_read_failed)
             summary != null && summary.cancelled ->
-                getString(R.string.compile_stopped, summary.succeeded, summary.failed)
-            summary != null -> getString(R.string.compile_finished, summary.succeeded, summary.failed)
+                getString(R.string.compile_stopped, summary.compiled, summary.unchanged, summary.failed)
+            summary != null -> getString(R.string.compile_finished, summary.compiled, summary.unchanged, summary.failed)
             visible.isEmpty() -> getString(R.string.no_apps)
             else -> resources.getQuantityString(R.plurals.visible_apps, visible.size, visible.size)
         }
     }
 }
+
+private val DexStatus.displayLabel: Int
+    get() = when (this) {
+        DexStatus.FULL -> R.string.dex_full
+        DexStatus.PROFILE -> R.string.dex_profile
+        DexStatus.PARTIAL -> R.string.dex_partial
+        DexStatus.UNCOMPILED -> R.string.dex_uncompiled
+        DexStatus.NO_DEX -> R.string.dex_no_code
+        DexStatus.UNKNOWN -> R.string.dex_unknown
+    }
 
 internal data class AppRow(val app: InstalledApp, val allowCompilation: Boolean)
 
@@ -254,19 +296,21 @@ internal class InstalledAppAdapter(private val compile: (String) -> Unit) :
         private val label: TextView = view.findViewById(R.id.app_label)
         private val name: TextView = view.findViewById(R.id.app_package)
         private val status: TextView = view.findViewById(R.id.app_dex_status)
+        private val restriction: TextView = view.findViewById(R.id.app_dex_restriction)
         private val action: MaterialButton = view.findViewById(R.id.compile_one)
 
         fun bind(row: AppRow) {
             label.text = row.app.label
             name.text = row.app.packageName
-            status.setText(when (row.app.status) {
-                DexStatus.FULL -> R.string.dex_full
-                DexStatus.PROFILE -> R.string.dex_profile
-                DexStatus.PARTIAL -> R.string.dex_partial
-                DexStatus.UNCOMPILED -> R.string.dex_uncompiled
-                DexStatus.NO_DEX -> R.string.dex_no_code
-                DexStatus.UNKNOWN -> R.string.dex_unknown
-            })
+            status.setText(row.app.status.displayLabel)
+            val reason = when (row.app.restriction) {
+                DexRestriction.DEBUGGABLE -> R.string.dex_restriction_debuggable
+                DexRestriction.VM_SAFE_MODE -> R.string.dex_restriction_safe_mode
+                DexRestriction.EMBEDDED_DEX -> R.string.dex_restriction_embedded_dex
+                null -> null
+            }
+            restriction.isVisible = reason != null
+            reason?.let(restriction::setText)
             action.isVisible = row.app.canCompile
             action.isEnabled = row.allowCompilation
             action.contentDescription = action.context.getString(R.string.compile_named, row.app.label)

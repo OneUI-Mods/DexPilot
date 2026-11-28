@@ -56,6 +56,22 @@ class PackageListGidsTest {
     }
 
     @Test
+    fun reusesCurrentGenerationOnlyAfterTheUidWasChecked() {
+        val flags = Any()
+        val first = GidSaveResults(emptyMap(), intArrayOf(7))
+        first.record(1000, flags, intArrayOf(7, 9))
+        val second = GidSaveResults(emptyMap(), intArrayOf(7), first.finish())
+        assertEquals(null, second.getInCurrentGeneration(1000))
+        val matched = second.get(1000, flags)!!
+        matched[0] = 10
+        val sameGeneration = second.getInCurrentGeneration(1000)!!
+        assertArrayEquals(intArrayOf(7, 9), sameGeneration)
+        sameGeneration[0] = 11
+        assertArrayEquals(intArrayOf(7, 9), second.getInCurrentGeneration(1000))
+        assertEquals(null, GidSaveResults(emptyMap(), intArrayOf(7), second.finish()).getInCurrentGeneration(1000))
+    }
+
+    @Test
     fun boundsRetainedResultsAndDoesNotKeepOlderSaves() {
         val definitions = mapOf("group" to PermissionGidDefinition(listOf(20), false))
         val flags = Any()

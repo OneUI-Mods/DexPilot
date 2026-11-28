@@ -112,6 +112,20 @@ class HookEntry : XposedModule() {
     private fun registerPackageListGids(loader: ClassLoader): Boolean = runCatching {
         val access = PackageListGids.resolve(loader)
         val scoped = ThreadLocal<PackageListGids.Scope>()
+        access.resolveWarmup(loader)?.let { warmup ->
+            hook(warmup.validated).setId("prepare-package-list-gid-definitions")
+                .setExceptionMode(ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    val result = chain.proceed()
+                    val session = chain.thisObject
+                    if (result == true && session != null &&
+                        settings()?.getBoolean(InstallSettingsWrite.KEY, false) == true
+                    ) {
+                        runCatching { warmup.prepare(session) }
+                    }
+                    result
+                }
+        }
         hook(access.writeList).setId("package-list-gid-scope")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
@@ -254,7 +268,7 @@ class HookEntry : XposedModule() {
                 val starting = session != null && !access.isCommitted(session) && access.isOrdinarySession(session)
                 val result = chain.proceed()
                 if (starting && result == true && session != null) {
-                    queue.begin(access.sessionId(session))
+                    queue.begin(access.sessionId(session)) { access.usesHotReload(session) }
                 }
                 result
             }
@@ -302,6 +316,7 @@ class HookEntry : XposedModule() {
 internal class InstallDexoptAccess private constructor(
     val target: Method,
     private val installArgs: Field,
+    private val packageName: Field?,
     private val explicitFilter: Field,
     private val sessionId: Field?,
     private val reason: Method,
@@ -353,7 +368,10 @@ internal class InstallDexoptAccess private constructor(
             val args = installArgs.get(request) ?: return stock
             val cause = reason.invoke(stock) as String
             val filter = compilerFilter.invoke(stock) as String
-            val preferred = mode.filter(explicitFilter.get(args) as String?, cause, filter)
+            // Keep DexPilot's own update out of the deferred queue so Vector can reload it.
+            val preferred = if (mode == InstallMode.COMPILE_AFTER &&
+                packageName?.get(request) == BuildConfig.APPLICATION_ID
+            ) null else mode.filter(explicitFilter.get(args) as String?, cause, filter)
             val defer = mode == InstallMode.COMPILE_AFTER && preferred == "skip"
             val id = if (defer) sessionId?.getInt(request) else null
             val newFilter = preferred?.takeIf { !defer || (id != null && id > 0 && deferred != null) }
@@ -395,6 +413,10 @@ internal class InstallDexoptAccess private constructor(
             check(args.type.name == "com.android.server.pm.InstallArgs")
             val explicit = args.type.getDeclaredField("mDexoptCompilerFilter").apply { isAccessible = true }
             check(explicit.type == String::class.java)
+            val packageName = runCatching {
+                request.getDeclaredField("mName").apply { isAccessible = true }
+                    .takeIf { it.type == String::class.java }
+            }.getOrNull()
             val sessionId = runCatching {
                 request.getDeclaredField("mSessionId").apply { isAccessible = true }
                     .takeIf { it.type == Integer.TYPE }
@@ -417,7 +439,7 @@ internal class InstallDexoptAccess private constructor(
             check(priority.returnType == Integer.TYPE)
             check(setFilter.returnType == builder && setPriority.returnType == builder && build.returnType == params)
             return InstallDexoptAccess(
-                target, args, explicit, sessionId, reason, filter, priority, setPriority, property, propertySetter,
+                target, args, packageName, explicit, sessionId, reason, filter, priority, setPriority, property, propertySetter,
                 toBuilder, setFilter, build,
             )
         }

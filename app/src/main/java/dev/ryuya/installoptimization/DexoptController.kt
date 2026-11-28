@@ -7,18 +7,44 @@ import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
+import org.xmlpull.v1.XmlPullParser
 import java.text.Collator
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal data class InstalledApp(val packageName: String, val label: String, val status: DexStatus) {
-    val canCompile get() = status != DexStatus.NO_DEX && status != DexStatus.FULL
+internal enum class DexRestriction { DEBUGGABLE, VM_SAFE_MODE, EMBEDDED_DEX }
+
+internal data class InstalledApp(
+    val packageName: String,
+    val label: String,
+    val status: DexStatus,
+    val restriction: DexRestriction? = null,
+) {
+    val canCompile get() = restriction == null && status != DexStatus.NO_DEX && status != DexStatus.FULL
+    val canCompilePartialOrUncompiled get() =
+        canCompile && (status == DexStatus.PARTIAL || status == DexStatus.UNCOMPILED)
+
+    fun matches(terms: List<String>, filter: DexStatus?): Boolean =
+        (filter == null || status == filter) && terms.all {
+            label.contains(it, ignoreCase = true) || packageName.contains(it, ignoreCase = true)
+        }
 }
+
+private val searchSeparator = Regex("[\\s\\p{Z}]+")
+
+internal fun appSearchTerms(query: CharSequence?): List<String> =
+    query?.trim()?.takeIf { it.isNotEmpty() }?.split(searchSeparator).orEmpty()
+
 internal enum class DexIssue { ROOT_REQUIRED, READ_FAILED }
 internal data class CompileProgress(val total: Int, val done: Int, val label: String)
-internal data class CompileSummary(val succeeded: Int, val failed: Int, val cancelled: Boolean)
+internal data class CompileSummary(
+    val compiled: Int,
+    val unchanged: Int,
+    val failed: Int,
+    val cancelled: Boolean,
+)
 internal data class DexScreen(
     val apps: List<InstalledApp> = emptyList(),
     val rootReady: Boolean = false,
@@ -51,8 +77,12 @@ internal class DexoptController(private val context: Context, private val cpuPro
         compile(listOf(app), batch = false)
     }
 
-    fun compileAll() {
-        val apps = mutableState.value?.apps?.filter { it.canCompile }.orEmpty()
+    fun compileAll() = compileBatch { it.canCompile }
+
+    fun compilePartialAndUncompiled() = compileBatch { it.canCompilePartialOrUncompiled }
+
+    private fun compileBatch(matches: (InstalledApp) -> Boolean) {
+        val apps = mutableState.value?.apps?.filter(matches).orEmpty()
         if (apps.isNotEmpty()) compile(apps, batch = true)
     }
 
@@ -63,20 +93,21 @@ internal class DexoptController(private val context: Context, private val cpuPro
     private fun compile(targets: List<InstalledApp>, batch: Boolean) {
         if (mutableState.value?.rootReady != true) return
         start { previous ->
-            var succeeded = 0
+            var compiled = 0
+            var unchanged = 0
             var failed = 0
             val priority = runCatching { cpuProfiles.commandPriority(batch) }.getOrNull()
             for (app in targets) {
                 if (stopRequested.get()) break
                 mutableState.postValue(previous.copy(busy = true, summary = null,
-                    progress = CompileProgress(targets.size, succeeded + failed, app.label)))
-                if (runCatching { RootShell.compile(app.packageName, priority) }.getOrDefault(false)) {
-                    succeeded++
-                } else {
-                    failed++
+                    progress = CompileProgress(targets.size, compiled + unchanged + failed, app.label)))
+                when (runCatching { RootShell.compile(app.packageName, priority) }.getOrDefault(CompileResult.FAILED)) {
+                    CompileResult.COMPILED -> compiled++
+                    CompileResult.UNCHANGED -> unchanged++
+                    CompileResult.FAILED -> failed++
                 }
             }
-            val summary = CompileSummary(succeeded, failed, succeeded + failed < targets.size)
+            val summary = CompileSummary(compiled, unchanged, failed, compiled + unchanged + failed < targets.size)
             load().copy(summary = summary)
         }
     }
@@ -93,6 +124,32 @@ internal class DexoptController(private val context: Context, private val cpuPro
             main.post { mutableState.value = next.copy(busy = false, progress = null) }
         }
     }
+
+    private fun usesEmbeddedDex(manager: PackageManager, app: ApplicationInfo): Boolean = runCatching {
+        val baseApk = ApplicationInfo(app).apply {
+            splitSourceDirs = null
+            splitPublicSourceDirs = null
+        }
+        val resources = manager.getResourcesForApplication(baseApk)
+        resources.assets.openXmlResourceParser("AndroidManifest.xml").use { parser ->
+            while (parser.next() != XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType != XmlPullParser.START_TAG) continue
+                if (parser.depth == 1 && (parser.name != "manifest" ||
+                        parser.getAttributeValue(null, "package") != app.packageName ||
+                        parser.getAttributeValue(null, "split") != null)
+                ) return@runCatching false
+                if (parser.depth == 2 && parser.name == "application") {
+                    val attributes = resources.obtainAttributes(parser, intArrayOf(android.R.attr.useEmbeddedDex))
+                    try {
+                        return@runCatching attributes.getBoolean(0, false)
+                    } finally {
+                        attributes.recycle()
+                    }
+                }
+            }
+        }
+        false
+    }.getOrDefault(false)
 
     private fun load(): DexScreen {
         val manager = context.packageManager
@@ -111,7 +168,15 @@ internal class DexoptController(private val context: Context, private val cpuPro
             } else {
                 parsed?.get(app.packageName) ?: DexStatus.UNKNOWN
             }
-            InstalledApp(app.packageName, app.loadLabel(manager).toString(), status)
+            val restriction = when {
+                status == DexStatus.NO_DEX -> null
+                app.flags and ApplicationInfo.FLAG_VM_SAFE_MODE != 0 -> DexRestriction.VM_SAFE_MODE
+                app.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 -> DexRestriction.DEBUGGABLE
+                (status == DexStatus.UNCOMPILED || status == DexStatus.PARTIAL) &&
+                    usesEmbeddedDex(manager, app) -> DexRestriction.EMBEDDED_DEX
+                else -> null
+            }
+            InstalledApp(app.packageName, app.loadLabel(manager).toString(), status, restriction)
         }.sortedWith { a, b ->
             collator.compare(a.label, b.label).takeIf { it != 0 } ?: a.packageName.compareTo(b.packageName)
         }
