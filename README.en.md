@@ -6,7 +6,7 @@ A Vector module for Galaxy devices running Android 17. Scope it to Android Syste
 
 - **Fast** uses the ART `verify` filter when an ordinary install would use the default `speed-profile` filter. It applies across stores, local APKs and ADB. First launch can take longer.
 - **No ahead-of-time compilation** omits installation-time dexopt and regular background compilation.
-- **Compile after installation** compiles the app's primary DEX in the background after a successful installation.
+- **Compile after installation** queues the app's primary DEX after a successful install and compiles it in the background once active installs finish.
 - **Apps** shows primary-ABI dexopt status for installed apps. Manual compilation requests `speed` for primary DEX. A batch can stop after the current app.
 - **Registration boost** is optional. On supported Galaxy firmware, it widens CPU eligibility only for the registration thread and only when recent CPU samples show spare capacity.
 - **Skip thermal install standby** skips the wait of up to 10 seconds that Samsung adds before installation when the device is warm. It is off by default.

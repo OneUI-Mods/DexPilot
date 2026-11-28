@@ -145,6 +145,15 @@ class HookEntry : XposedModule() {
 
     private fun registerIntentCopy(loader: ClassLoader, committing: ThreadLocal<Boolean>): Boolean = runCatching {
         val access = IntentResolverCopy.resolve(loader)
+        hook(access.copyFrom).setId("install-intent-copy-from")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                if (committing.get() == true && access.copyAll(chain.thisObject, chain.getArg(0))) {
+                    null
+                } else {
+                    chain.proceed()
+                }
+            }
         hook(access.target).setId("install-intent-copy")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
@@ -238,6 +247,17 @@ class HookEntry : XposedModule() {
     private fun registerDeferred(loader: ClassLoader): DeferredDexopt? = runCatching {
         val access = DeferredArtAccess.resolve(loader)
         val queue = DeferredDexopt(access) { InstallMode.read(settings()) == InstallMode.COMPILE_AFTER }
+        hook(access.validated).setId("protect-install-from-deferred-dexopt")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val session = chain.thisObject
+                val starting = session != null && !access.isCommitted(session) && access.isOrdinarySession(session)
+                val result = chain.proceed()
+                if (starting && result == true && session != null) {
+                    queue.begin(access.sessionId(session))
+                }
+                result
+            }
         hook(access.finish).setId("compile-after-install")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->

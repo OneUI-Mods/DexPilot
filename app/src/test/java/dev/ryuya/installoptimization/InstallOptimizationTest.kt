@@ -43,6 +43,31 @@ class InstallOptimizationTest {
     }
 
     @Test
+    fun queuedCompilationWaitsForConcurrentInstallsAndRestartsTheQuietWindow() {
+        val window = DeferredInstallWindow(quietMs = 2_500, sessionTimeoutMs = 10_000)
+        window.finish(1, 100, queuedCompilation = true)
+        assertEquals(2_500L, window.remaining(100))
+        window.begin(2, 1_000)
+        window.begin(3, 1_200)
+        window.finish(2, 2_000, queuedCompilation = true)
+        assertEquals(9_200L, window.remaining(2_000))
+        window.finish(3, 4_000, queuedCompilation = false)
+        assertEquals(2_500L, window.remaining(4_000))
+        assertEquals(0L, window.remaining(6_500))
+        window.finish(3, 6_501, queuedCompilation = false)
+        assertEquals(0L, window.remaining(6_501))
+    }
+
+    @Test
+    fun anAbandonedInstallEventuallyStopsHoldingTheQueue() {
+        val window = DeferredInstallWindow(quietMs = 2_500, sessionTimeoutMs = 10_000)
+        window.begin(1, 1_000)
+        window.finish(2, 2_000, queuedCompilation = true)
+        assertEquals(1L, window.remaining(10_999))
+        assertEquals(0L, window.remaining(11_000))
+    }
+
+    @Test
     fun readsThePrimaryAbiAcrossAllSplitsButIgnoresSecondaryDex() {
         val dump = """
             [test.full]

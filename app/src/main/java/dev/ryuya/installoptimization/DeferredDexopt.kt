@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -23,10 +24,23 @@ internal class DeferredDexopt(
     }.apply {
         setKeepAliveTime(2, TimeUnit.SECONDS)
         allowCoreThreadTimeOut(true)
+        removeOnCancelPolicy = true
     }
     private val pending = DeferredSessions()
-    private var jobs = 0
+    private val waiting = LinkedHashSet<String>()
+    private val installWindow = DeferredInstallWindow()
+    private var scheduled: ScheduledFuture<*>? = null
+    private var scheduleToken = 0L
+    private var running = false
     private var frozenUntil = 0L
+
+    @Synchronized
+    fun begin(id: Int) {
+        val now = SystemClock.uptimeMillis()
+        if (now < frozenUntil || !enabled()) return
+        installWindow.begin(id, now)
+        schedule(now)
+    }
 
     @Synchronized
     fun remember(id: Int): Boolean {
@@ -36,39 +50,101 @@ internal class DeferredDexopt(
 
     @Synchronized
     fun finish(id: Int, status: Int, candidate: () -> Boolean, packageName: () -> String?) {
-        val eligible = status == INSTALL_SUCCEEDED && SystemClock.uptimeMillis() >= frozenUntil && enabled()
-        if (!pending.finish(id, eligible, eligible && candidate())) return
-        val name = packageName()?.takeIf { it.isNotBlank() } ?: return
-        jobs++
+        val now = SystemClock.uptimeMillis()
+        val eligible = status == INSTALL_SUCCEEDED && now >= frozenUntil && enabled()
+        val needsCompile = pending.finish(id, eligible, eligible && candidate())
+        if (needsCompile) {
+            packageName()?.takeIf { it.isNotBlank() }?.let { waiting.add(it) }
+        }
+        installWindow.finish(id, now, needsCompile)
+        schedule(now)
+    }
+
+    private fun schedule(now: Long) {
+        scheduled?.cancel(false)
+        scheduled = null
+        val token = ++scheduleToken
+        if (running || waiting.isEmpty()) return
+        scheduled = worker.schedule({ runNext(token) }, installWindow.remaining(now), TimeUnit.MILLISECONDS)
+    }
+
+    private fun runNext(token: Long) {
+        val name = synchronized(this) {
+            if (token != scheduleToken) return
+            scheduled = null
+            val now = SystemClock.uptimeMillis()
+            if (installWindow.remaining(now) > 0) {
+                schedule(now)
+                return
+            }
+            if (!enabled()) {
+                waiting.clear()
+                return
+            }
+            val first = waiting.firstOrNull() ?: return
+            waiting.remove(first)
+            running = true
+            first
+        }
         try {
-            worker.schedule({
-                try {
-                    if (enabled()) {
-                        art.compile(name)
-                        Log.i(TAG, "INSTALL_OPTIMIZATION_DEFERRED_FINISHED")
-                    }
-                } catch (error: Exception) {
-                    Log.w(TAG, "Deferred compilation failed", error)
-                } finally {
-                    synchronized(this) { jobs-- }
-                }
-            }, 400, TimeUnit.MILLISECONDS)
-        } catch (error: RuntimeException) {
-            jobs--
-            throw error
+            art.compile(name)
+            Log.i(TAG, "INSTALL_OPTIMIZATION_DEFERRED_FINISHED")
+        } catch (error: Exception) {
+            Log.w(TAG, "Deferred compilation failed", error)
+        } finally {
+            synchronized(this) {
+                running = false
+                schedule(SystemClock.uptimeMillis())
+            }
         }
     }
 
     @Synchronized
     fun allowReload(): Boolean {
         val now = SystemClock.uptimeMillis()
-        if (jobs != 0 || pending.hasActive(now)) return false
+        if (running || pending.hasActive(now)) return false
+        if (waiting.isNotEmpty()) {
+            if (enabled()) return false
+            waiting.clear()
+            schedule(now)
+        }
         frozenUntil = now + 10_000
         return true
     }
 
     private companion object {
         const val INSTALL_SUCCEEDED = 1
+    }
+}
+
+internal class DeferredInstallWindow(
+    private val quietMs: Long = 2_500L,
+    private val sessionTimeoutMs: Long = TimeUnit.MINUTES.toMillis(20),
+) {
+    private val installingUntil = LinkedHashMap<Int, Long>()
+    private var quietUntil = 0L
+
+    fun begin(id: Int, now: Long) {
+        removeExpired(now)
+        if (id > 0 && installingUntil.size < 2048) {
+            installingUntil[id] = now + sessionTimeoutMs
+        }
+    }
+
+    fun finish(id: Int, now: Long, queuedCompilation: Boolean) {
+        if (installingUntil.remove(id) != null || queuedCompilation) {
+            quietUntil = now + quietMs
+        }
+    }
+
+    fun remaining(now: Long): Long {
+        removeExpired(now)
+        val activeUntil = installingUntil.values.maxOrNull() ?: 0L
+        return (maxOf(quietUntil, activeUntil) - now).coerceAtLeast(0L)
+    }
+
+    private fun removeExpired(now: Long) {
+        installingUntil.entries.removeIf { it.value <= now }
     }
 }
 
@@ -98,6 +174,7 @@ internal class DeferredSessions {
 
 internal class DeferredArtAccess private constructor(
     val finish: Method,
+    val validated: Method,
     private val id: Field,
     private val getPackageName: Method,
     private val isApex: Method,
@@ -117,10 +194,14 @@ internal class DeferredArtAccess private constructor(
     fun sessionId(session: Any): Int = id.getInt(session)
     fun packageName(session: Any): String? = getPackageName.invoke(session) as String?
 
+    fun isCommitted(session: Any): Boolean = (committed.get(session) as AtomicBoolean).get()
+
+    fun isOrdinarySession(session: Any): Boolean =
+        isApex.invoke(session) == false && isStaged.invoke(session) == false
+
     fun isDeferredCandidate(session: Any): Boolean = runCatching {
         val filter = explicitFilter ?: return false
-        (committed.get(session) as AtomicBoolean).get() &&
-            isApex.invoke(session) == false && isStaged.invoke(session) == false &&
+        isCommitted(session) && isOrdinarySession(session) &&
             filter.get(sessionParams.get(session)) == null
     }.getOrDefault(false)
 
@@ -142,6 +223,8 @@ internal class DeferredArtAccess private constructor(
             check(id.type == Integer.TYPE)
             val finish = session.getDeclaredMethod("dispatchSessionFinished", Integer.TYPE, String::class.java, Bundle::class.java)
             check(finish.returnType == Void.TYPE)
+            val validated = session.getDeclaredMethod("streamValidateAndCommit")
+            check(validated.returnType == Boolean::class.javaPrimitiveType)
             val getPackageName = session.getMethod("getPackageName")
             check(getPackageName.returnType == String::class.java)
             val isApex = session.getMethod("isApexSession")
@@ -174,7 +257,7 @@ internal class DeferredArtAccess private constructor(
             builder.getMethod("setPriorityClass", Integer.TYPE).invoke(builderObject, background)
             val parameters = checkNotNull(builder.getMethod("build").invoke(builderObject))
             return DeferredArtAccess(
-                finish, id, getPackageName, isApex, isStaged, committed, sessionParams, explicitFilter,
+                finish, validated, id, getPackageName, isApex, isStaged, committed, sessionParams, explicitFilter,
                 getManager, pm, art, snapshot, dexoptPackage, finalStatus, successes, parameters,
             )
         }
