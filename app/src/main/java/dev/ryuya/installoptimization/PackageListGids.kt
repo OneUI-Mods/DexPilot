@@ -1,6 +1,5 @@
 package dev.ryuya.installoptimization
 
-import android.os.Build
 import android.os.Handler
 import android.util.ArrayMap
 import android.util.SparseArray
@@ -292,7 +291,7 @@ internal class PackageListGids private constructor(
 
             fun resolve(loader: ClassLoader, permission: Class<*>, accessState: Class<*>): IncrementalAccess {
                 // Cross-save reuse relies on the copy-on-write layout verified on this firmware.
-                check(Build.MODEL == "SM-S948Q" && Build.VERSION.INCREMENTAL == "S948QOPU1BZI9")
+                check(InstallerFramework.isReviewed())
                 val users = accessState.getDeclaredMethod("getUserStates")
                 val system = accessState.getDeclaredMethod("getSystemState")
                 val permissions = system.returnType.getDeclaredMethod("getPermissions")

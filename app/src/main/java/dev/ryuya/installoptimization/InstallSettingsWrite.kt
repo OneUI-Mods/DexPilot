@@ -1,6 +1,5 @@
 package dev.ryuya.installoptimization
 
-import android.os.Build
 import android.os.Handler
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -38,7 +37,7 @@ internal class InstallSettingsWrite private constructor(
                 manager.getDeclaredField("WRITE_SETTINGS").apply { isAccessible = true }.getInt(null)
             }.getOrElse {
                 // On this Samsung firmware the optimizer inlines the message constant.
-                check(Build.MODEL == "SM-S948Q" && Build.VERSION.INCREMENTAL == "S948QOPU1BZI9")
+                check(InstallerFramework.isReviewed())
                 13
             }
             check(writeMessage > 0)

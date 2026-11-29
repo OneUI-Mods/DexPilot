@@ -1,6 +1,5 @@
 package dev.ryuya.installoptimization
 
-import android.os.Build
 import android.util.ArrayMap
 import android.util.ArraySet
 import java.lang.reflect.Field
@@ -57,7 +56,7 @@ internal class IntentResolverCopy private constructor(
 
     companion object {
         fun resolve(loader: ClassLoader): IntentResolverCopy {
-            check(Build.MODEL == "SM-S948Q" && Build.VERSION.INCREMENTAL == "S948QOPU1BZI9")
+            check(InstallerFramework.isReviewed())
             val base = loader.loadClass("com.android.server.IntentResolver")
             val target = base.getDeclaredMethod("copyInto", ArrayMap::class.java, ArrayMap::class.java)
             val resolvers = listOf("ActivityIntentResolver", "ReceiverIntentResolver", "ServiceIntentResolver")
