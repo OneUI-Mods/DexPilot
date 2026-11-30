@@ -3,6 +3,7 @@ package dev.ryuya.installoptimization
 import android.os.Handler
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 internal class InstallSettingsWrite private constructor(
     val commit: Method,
@@ -31,13 +32,22 @@ internal class InstallSettingsWrite private constructor(
                 .apply { isAccessible = true }
             val lock = manager.getDeclaredField("mLock").apply { isAccessible = true }
             val handler = manager.getDeclaredField("mHandler").apply { isAccessible = true }
-            check(listOf(commit, write, flush).all { it.returnType == Void.TYPE })
-            check(Handler::class.java.isAssignableFrom(handler.type))
-            val writeMessage = runCatching {
-                manager.getDeclaredField("WRITE_SETTINGS").apply { isAccessible = true }.getInt(null)
-            }.getOrElse {
-                // On this Samsung firmware the optimizer inlines the message constant.
-                check(InstallerFramework.isReviewed())
+            check(listOf(commit, write, flush).all {
+                it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers)
+            })
+            check(!Modifier.isStatic(lock.modifiers) && !lock.type.isPrimitive)
+            check(!Modifier.isStatic(handler.modifiers) && Handler::class.java.isAssignableFrom(handler.type))
+            val message = try {
+                manager.getDeclaredField("WRITE_SETTINGS")
+            } catch (_: NoSuchFieldException) {
+                null
+            }
+            val writeMessage = if (message != null) {
+                check(Modifier.isStatic(message.modifiers) && message.type == Int::class.javaPrimitiveType)
+                message.apply { isAccessible = true }.getInt(null)
+            } else {
+                // The optimizer inlines the settings message constant on the reviewed builds.
+                check(InstallerFramework.supports(InstallerFramework.Feature.SETTINGS_WRITE))
                 13
             }
             check(writeMessage > 0)

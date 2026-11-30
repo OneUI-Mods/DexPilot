@@ -56,22 +56,24 @@ internal class IntentResolverCopy private constructor(
 
     companion object {
         fun resolve(loader: ClassLoader): IntentResolverCopy {
-            check(InstallerFramework.isReviewed())
+            check(InstallerFramework.supports(InstallerFramework.Feature.SETTINGS_WRITE))
             val base = loader.loadClass("com.android.server.IntentResolver")
             val target = base.getDeclaredMethod("copyInto", ArrayMap::class.java, ArrayMap::class.java)
             val resolvers = listOf("ActivityIntentResolver", "ReceiverIntentResolver", "ServiceIntentResolver")
                 .map { loader.loadClass("com.android.server.pm.resolution.ComponentResolver\$" + it) }
                 .toSet()
-            check(target.returnType == Void.TYPE)
+            check(target.returnType == Void.TYPE && !Modifier.isStatic(target.modifiers))
             check(resolvers.all { it.getMethod("snapshot", Any::class.java).declaringClass == base })
             val copyFrom = base.getDeclaredMethod("copyFrom", base)
-            check(copyFrom.returnType == Void.TYPE)
+            check(copyFrom.returnType == Void.TYPE && !Modifier.isStatic(copyFrom.modifiers))
             val filters = base.getDeclaredField("mFilters").apply { isAccessible = true }
             val indexes = listOf("mTypeToFilter", "mBaseTypeToFilter", "mWildTypeToFilter",
                 "mSchemeToFilter", "mActionToFilter", "mTypedActionToFilter")
                 .map { name -> base.getDeclaredField(name).apply { isAccessible = true } }
-            check(filters.type == ArraySet::class.java && Modifier.isFinal(filters.modifiers))
-            check(indexes.all { it.type == ArrayMap::class.java && Modifier.isFinal(it.modifiers) })
+            check(filters.type == ArraySet::class.java && Modifier.isFinal(filters.modifiers) && !Modifier.isStatic(filters.modifiers))
+            check(indexes.all {
+                it.type == ArrayMap::class.java && Modifier.isFinal(it.modifiers) && !Modifier.isStatic(it.modifiers)
+            })
             return IntentResolverCopy(target, copyFrom, filters, indexes, resolvers)
         }
     }
