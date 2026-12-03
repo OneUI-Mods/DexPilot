@@ -3,18 +3,18 @@ plugins {
 }
 
 android {
-    namespace 'dev.ryuya.installoptimization'
+    namespace 'net.ryuya_dev.installoptimization'
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
     buildToolsVersion '37.0.0'
 
     defaultConfig {
-        applicationId 'dev.ryuya.installoptimization'
+        applicationId 'net.ryuya_dev.installoptimization'
         minSdk 37
         targetSdk 37
-        versionCode 44
-        versionName '0.1.43'
+        versionCode 45
+        versionName '0.1.44'
     }
 
     buildFeatures {

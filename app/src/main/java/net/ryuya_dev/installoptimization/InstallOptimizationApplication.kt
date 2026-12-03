@@ -1,4 +1,4 @@
-package dev.ryuya.installoptimization
+package net.ryuya_dev.installoptimization
 
 import android.app.Application
 import android.content.SharedPreferences

@@ -1,4 +1,4 @@
-package dev.ryuya.installoptimization
+package net.ryuya_dev.installoptimization
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

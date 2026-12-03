@@ -1,4 +1,4 @@
-package dev.ryuya.installoptimization
+package net.ryuya_dev.installoptimization
 
 internal enum class DexStatus { FULL, PROFILE, PARTIAL, UNCOMPILED, NO_DEX, UNKNOWN }
 

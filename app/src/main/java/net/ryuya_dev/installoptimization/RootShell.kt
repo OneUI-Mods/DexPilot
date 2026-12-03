@@ -1,4 +1,4 @@
-package dev.ryuya.installoptimization
+package net.ryuya_dev.installoptimization
 
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit

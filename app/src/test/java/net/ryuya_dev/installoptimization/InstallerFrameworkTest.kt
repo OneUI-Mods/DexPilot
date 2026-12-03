@@ -1,7 +1,7 @@
-package dev.ryuya.installoptimization
+package net.ryuya_dev.installoptimization
 
-import dev.ryuya.installoptimization.InstallerFramework.Feature.GID_HISTORY
-import dev.ryuya.installoptimization.InstallerFramework.Feature.SETTINGS_WRITE
+import net.ryuya_dev.installoptimization.InstallerFramework.Feature.GID_HISTORY
+import net.ryuya_dev.installoptimization.InstallerFramework.Feature.SETTINGS_WRITE
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test

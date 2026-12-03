@@ -1,4 +1,4 @@
-package dev.ryuya.installoptimization
+package net.ryuya_dev.installoptimization
 
 import android.annotation.SuppressLint
 import android.os.Bundle
