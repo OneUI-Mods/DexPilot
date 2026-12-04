@@ -9,7 +9,7 @@
     <com.google.android.material.tabs.TabLayout
         android:id="@+id/tabs" android:layout_width="match_parent" android:layout_height="wrap_content" />
     <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
-        <ScrollView android:id="@+id/mode_panel" android:layout_width="match_parent"
+        <ScrollView android:id="@+id/mode_panel" android:layout_width="@dimen/settings_content_width" android:layout_gravity="top|center_horizontal"
             android:layout_height="match_parent" android:clipToPadding="false">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                 android:orientation="vertical" android:paddingHorizontal="16dp"
@@ -17,12 +17,14 @@
 
                 <com.google.android.material.card.MaterialCardView
                     style="@style/Widget.Material3.CardView.Filled" android:layout_width="match_parent"
+                    app:cardBackgroundColor="?attr/colorSurfaceContainerLow" app:strokeWidth="0dp"
                     android:layout_height="wrap_content" android:layout_marginBottom="16dp">
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
                         android:orientation="vertical" android:paddingHorizontal="16dp"
                         android:paddingTop="16dp" android:paddingBottom="8dp">
                         <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
                             android:text="@string/install_mode" android:accessibilityHeading="true"
+                            android:textColor="?attr/colorPrimary"
                             android:textAppearance="?attr/textAppearanceTitleMedium" />
                         <com.google.android.material.textfield.TextInputLayout
                             android:id="@+id/mode_selector_layout"
