@@ -1,0 +1,6 @@
+<resources>
+    <string name="license_documents_title">Open-source licenses</string>
+    <string name="license_project_title">App license</string>
+    <string name="license_component_notice">Third-party notices</string>
+    <string name="license_cannot_read">This license could not be opened.</string>
+</resources>

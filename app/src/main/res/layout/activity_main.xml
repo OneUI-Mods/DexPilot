@@ -136,6 +136,13 @@
                     android:textAppearance="?attr/textAppearanceBodyMedium"
                     android:textColor="?attr/colorOnSurfaceVariant"
                     android:text="@string/vector_required" />
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/license_documents"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:minHeight="48dp"
+                    android:text="@string/license_documents_title" />
             </LinearLayout>
         </ScrollView>
 
