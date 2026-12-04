@@ -57,7 +57,7 @@ class LicenseDocumentsActivity : AppCompatActivity() {
         selected = state?.getInt("selected", -1)?.takeIf { it in documents.indices } ?: -1
         catalogOffset = state?.getInt("catalogOffset") ?: 0
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface)
+        val surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, javaClass.simpleName)
         val frame = FrameLayout(this).apply { setBackgroundColor(surface) }
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         frame.addView(column, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL))
@@ -189,8 +189,7 @@ class LicenseDocumentsActivity : AppCompatActivity() {
                 true
             }
         }
-        val readingText = original.lineSequence().joinToString("
-") { it.trimStart() }
+        val readingText = original.lineSequence().joinToString("\n") { it.trimStart() }
         body.addView(label(readingText, com.google.android.material.R.style.TextAppearance_Material3_BodyLarge).apply {
             setTextIsSelectable(true)
             breakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY
