@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.text.Layout
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -192,7 +191,6 @@ class LicenseDocumentsActivity : AppCompatActivity() {
         val readingText = original.lineSequence().joinToString("\n") { it.trimStart() }
         body.addView(label(readingText, com.google.android.material.R.style.TextAppearance_Material3_BodyLarge).apply {
             setTextIsSelectable(true)
-            breakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY
             setPadding(0, dp(8), 0, 0)
         })
     }
