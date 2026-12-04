@@ -1,0 +1,6 @@
+<resources>
+    <string name="license_back_action">Back</string>
+    <string name="license_app_section">App</string>
+    <string name="license_libraries_section">Libraries</string>
+    <string name="license_copy_action">Copy</string>
+</resources>
