@@ -16,7 +16,7 @@
     <string name="cpu_default">Default</string>
     <string name="vector_required">Enable the module for Android System in Vector and reload the framework once.</string>
     <string name="vector_connected">Connected to %1$s</string>
-    <string name="galaxy_required">The installation hook requires a compatible Galaxy.</string>
+    <string name="galaxy_required">The installation hook requires a compatible Galaxy device.</string>
     <string name="applying_mode">Applying setting…</string>
     <string name="mode_error">Could not apply the setting.</string>
     <string name="cpu_root_required">Grant root access to DexPilot in your root manager to change CPU limits.</string>
@@ -55,7 +55,7 @@
     <string name="cpu_after_label">After installation</string>
     <string name="cpu_batch_label">Batch compilation</string>
     <string name="cpu_maximum">%1$d cores (maximum)</string>
-    <string name="cpu_detail">Core limits are restored after restart while this module is enabled. Other operations that use those profiles share their limits. Default restores the previous values.</string>
+    <string name="cpu_detail">Limits are restored after a restart while this module is enabled. Other operations that use the same profiles share these limits. Default restores the previous values.</string>
     <plurals name="cpu_core_count">
         <item quantity="one">%d core</item>
         <item quantity="other">%d cores</item>

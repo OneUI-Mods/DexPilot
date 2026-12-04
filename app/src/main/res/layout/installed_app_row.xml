@@ -1,26 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     style="@style/Widget.Material3.CardView.Filled" android:layout_width="match_parent"
-    android:layout_height="wrap_content" android:layout_marginBottom="6dp">
+    android:layout_height="wrap_content" android:layout_marginBottom="8dp">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:gravity="center_vertical" android:orientation="horizontal" android:padding="12dp">
+        android:gravity="center_vertical" android:orientation="horizontal"
+        android:minHeight="72dp" android:paddingStart="16dp" android:paddingEnd="12dp"
+        android:paddingVertical="12dp">
         <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content"
-            android:layout_weight="1" android:orientation="vertical" android:layout_marginEnd="8dp">
+            android:layout_weight="1" android:orientation="vertical" android:layout_marginEnd="12dp">
             <TextView android:id="@+id/app_label" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:textAppearance="?attr/textAppearanceTitleMedium" />
             <TextView android:id="@+id/app_package" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:ellipsize="middle" android:maxLines="2"
+                android:layout_height="wrap_content" android:layout_marginTop="2dp"
+                android:ellipsize="middle" android:maxLines="2"
                 android:textColor="?attr/colorOnSurfaceVariant" android:textAppearance="?attr/textAppearanceBodySmall" />
             <TextView android:id="@+id/app_dex_status" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:layout_marginTop="4dp"
-                android:textColor="?attr/colorPrimary" android:textAppearance="?attr/textAppearanceLabelMedium" />
+                android:layout_height="wrap_content" android:layout_marginTop="6dp"
+                android:textColor="?attr/colorPrimary" android:textAppearance="?attr/textAppearanceLabelLarge" />
             <TextView android:id="@+id/app_dex_restriction" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:layout_marginTop="4dp" android:visibility="gone"
+                android:layout_height="wrap_content" android:layout_marginTop="2dp" android:visibility="gone"
                 android:textColor="?attr/colorOnSurfaceVariant" android:textAppearance="?attr/textAppearanceBodySmall" />
         </LinearLayout>
         <com.google.android.material.button.MaterialButton android:id="@+id/compile_one"
             style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:minHeight="48dp" android:minWidth="48dp"
             android:text="@string/compile_one" />
     </LinearLayout>
 </com.google.android.material.card.MaterialCardView>
