@@ -15,6 +15,7 @@
     <string name="cpu_limit">Compilation CPU limit</string>
     <string name="cpu_default">Default</string>
     <string name="vector_required">Enable the module for Android System in Vector and reload the framework once.</string>
+    <string name="framework_status_title">Connection status</string>
     <string name="vector_connected">Connected to %1$s</string>
     <string name="galaxy_required">The installation hook requires a compatible Galaxy device.</string>
     <string name="applying_mode">Applying setting…</string>

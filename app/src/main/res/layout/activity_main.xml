@@ -16,6 +16,32 @@
                 android:paddingTop="16dp" android:paddingBottom="24dp">
 
                 <com.google.android.material.card.MaterialCardView
+                    style="@style/Widget.Material3.CardView.Filled"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="16dp"
+                    app:cardBackgroundColor="?attr/colorSurfaceContainerLow"
+                    app:strokeWidth="0dp">
+                    <LinearLayout android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical" android:padding="16dp">
+                        <TextView android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/framework_status_title"
+                            android:accessibilityHeading="true"
+                            android:textAppearance="?attr/textAppearanceTitleMedium" />
+                        <TextView android:id="@+id/framework_status"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:accessibilityLiveRegion="polite"
+                            android:textAppearance="?attr/textAppearanceBodyMedium"
+                            android:textColor="?attr/colorOnSurfaceVariant"
+                            android:text="@string/vector_required" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.card.MaterialCardView
                     style="@style/Widget.Material3.CardView.Filled" android:layout_width="match_parent"
                     app:cardBackgroundColor="?attr/colorSurfaceContainerLow" app:strokeWidth="0dp"
                     android:layout_height="wrap_content" android:layout_marginBottom="16dp">
@@ -130,12 +156,6 @@
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 
-                <TextView android:id="@+id/framework_status" android:layout_width="match_parent"
-                    android:layout_height="wrap_content" android:accessibilityLiveRegion="polite"
-                    android:paddingHorizontal="4dp"
-                    android:textAppearance="?attr/textAppearanceBodyMedium"
-                    android:textColor="?attr/colorOnSurfaceVariant"
-                    android:text="@string/vector_required" />
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/license_documents"
                     style="@style/Widget.Material3.Button.TextButton"

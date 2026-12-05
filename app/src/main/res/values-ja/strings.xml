@@ -15,6 +15,7 @@
     <string name="cpu_limit">コンパイルのCPU上限</string>
     <string name="cpu_default">既定</string>
     <string name="vector_required">VectorでモジュールをAndroidシステムに適用し、フレームワークを一度再読み込みしてください。</string>
+    <string name="framework_status_title">接続状態</string>
     <string name="vector_connected">%1$sに接続済み</string>
     <string name="galaxy_required">インストールフックには対応するGalaxy端末が必要です。</string>
     <string name="applying_mode">設定を適用中…</string>
