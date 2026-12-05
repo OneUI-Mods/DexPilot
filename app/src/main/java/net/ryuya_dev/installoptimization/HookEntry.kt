@@ -1,6 +1,8 @@
 package net.ryuya_dev.installoptimization
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
 import android.content.IntentSender
 import android.content.SharedPreferences
 import android.os.Build
@@ -260,7 +262,9 @@ class HookEntry : XposedModule() {
 
     private fun registerDeferred(loader: ClassLoader): DeferredDexopt? = runCatching {
         val access = DeferredArtAccess.resolve(loader)
-        val queue = DeferredDexopt(access) { InstallMode.read(settings()) == InstallMode.COMPILE_AFTER }
+        val queue = DeferredDexopt(access,
+            { InstallMode.read(settings()) == InstallMode.COMPILE_AFTER },
+            ::reportDeferredCompilation)
         hook(access.validated).setId("protect-install-from-deferred-dexopt")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
@@ -290,6 +294,20 @@ class HookEntry : XposedModule() {
     }.getOrElse {
         Log.w(TAG, "Post-install compilation layout unsupported", it)
         null
+    }
+
+    @SuppressLint("BlockedPrivateApi")
+    private fun reportDeferredCompilation(packageName: String, active: Boolean) {
+        runCatching {
+            val activityThread = Class.forName("android.app.ActivityThread")
+            val thread = activityThread.getDeclaredMethod("currentActivityThread").invoke(null)
+            val context = activityThread.getDeclaredMethod("getSystemContext").invoke(thread) as Context
+            context.sendBroadcast(Intent(DeferredCompileReceiver.ACTION)
+                .setClassName(BuildConfig.APPLICATION_ID,
+                    "${BuildConfig.APPLICATION_ID}.DeferredCompileReceiver")
+                .putExtra(DeferredCompileReceiver.PACKAGE, packageName)
+                .putExtra(DeferredCompileReceiver.ACTIVE, active))
+        }.onFailure { Log.w(TAG, "Could not report deferred compilation", it) }
     }
 
     private fun registerBackground(loader: ClassLoader): Boolean = runCatching {

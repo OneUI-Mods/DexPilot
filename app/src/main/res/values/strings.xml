@@ -67,4 +67,25 @@
     <string name="skip_thermal_standby_detail">Skips the wait of up to 10 seconds that Samsung adds before installing apps when the device is warm.</string>
     <string name="coalesce_settings_writes">Speed up package settings writes</string>
     <string name="coalesce_settings_writes_detail">On supported firmware, combines queued saves and reuses calculated Linux group IDs while the relevant permission data matches.</string>
+
+    <!-- Manual compilation notification -->
+    <string name="notification_channel_compile">Manual compilation</string>
+    <string name="notification_channel_compile_description">Shows progress while apps compile on request.</string>
+    <string name="notification_compile_title_batch">Compiling apps</string>
+    <string name="notification_compile_title_single">Compiling %1$s</string>
+    <string name="notification_compile_preparing">Preparing…</string>
+    <string name="notification_compile_progress">%1$d of %2$d · %3$s</string>
+    <string name="notification_compile_stopping">Stopping after %1$s…</string>
+    <string name="notification_action_stop">Stop</string>
+    <string name="notification_compile_done_batch">Compilation finished</string>
+    <string name="notification_compile_done_single">%1$s compiled</string>
+    <string name="notification_compile_unchanged_single">%1$s was already up to date</string>
+    <string name="notification_compile_stopped">Compilation stopped</string>
+    <string name="notification_compile_failed_batch">Compilation failed</string>
+    <string name="notification_compile_failed_single">Couldn’t compile %1$s</string>
+    <string name="notification_compile_failed_detail">Open DexPilot to check root access and try again.</string>
+
+    <!-- Automatic post-install compilation notification -->
+    <string name="notification_channel_auto_compile">Automatic compilation</string>
+    <string name="notification_auto_compile_body">Compiling a newly installed app in the background…</string>
 </resources>

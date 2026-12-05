@@ -3,6 +3,9 @@
     <!-- ART management needs the complete installed package list, including apps with no launcher. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
 
     <application
         android:name=".InstallOptimizationApplication"
@@ -19,5 +22,15 @@
             </intent-filter>
         </activity>
         <activity android:name=".LicenseDocumentsActivity" android:exported="false" />
+        <service android:name=".CompileNotificationService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <receiver android:name=".DeferredCompileReceiver"
+            android:exported="true"
+            android:permission="android.permission.MANAGE_USERS">
+            <intent-filter>
+                <action android:name="net.ryuya_dev.installoptimization.DEFERRED_COMPILE"/>
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

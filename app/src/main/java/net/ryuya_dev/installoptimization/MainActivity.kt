@@ -1,5 +1,7 @@
 package net.ryuya_dev.installoptimization
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -27,6 +29,7 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 
 class MainActivity : AppCompatActivity() {
+    private var pendingCompile: (() -> Unit)? = null
     private val app get() = application as InstallOptimizationApplication
     private var mode = ModeState()
     private var dex = DexScreen()
@@ -103,9 +106,18 @@ class MainActivity : AppCompatActivity() {
         stop = findViewById(R.id.cancel_compile)
         status = findViewById(R.id.apps_status)
         progress = findViewById(R.id.compile_progress)
-        adapter = InstalledAppAdapter { if (!mode.saving) app.dexopt.compileApp(it) }
+        adapter = InstalledAppAdapter { packageName ->
+            if (!mode.saving) withNotificationPermission { app.dexopt.compileApp(packageName) }
+        }
 
-        modeSelector.setOnItemClickListener { _, _, position, _ -> app.selectMode(modes[position]) }
+        modeSelector.setOnItemClickListener { _, _, position, _ ->
+            val selection = modes[position]
+            if (selection == InstallMode.COMPILE_AFTER) {
+                withNotificationPermission { app.selectMode(selection) }
+            } else {
+                app.selectMode(selection)
+            }
+        }
         recycler = findViewById<RecyclerView>(R.id.installed_apps).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = this@MainActivity.adapter
@@ -137,9 +149,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         refresh.setOnClickListener { if (!mode.saving) app.dexopt.refresh() }
-        compileAll.setOnClickListener { if (!mode.saving) app.dexopt.compileAll() }
+        compileAll.setOnClickListener {
+            if (!mode.saving) withNotificationPermission { app.dexopt.compileAll() }
+        }
         compilePartialAndUncompiled.setOnClickListener {
-            if (!mode.saving) app.dexopt.compilePartialAndUncompiled()
+            if (!mode.saving) withNotificationPermission { app.dexopt.compilePartialAndUncompiled() }
         }
         stop.setOnClickListener {
             app.dexopt.stopAfterCurrent()
@@ -175,6 +189,28 @@ class MainActivity : AppCompatActivity() {
             renderMode()
             renderApps()
         }
+    }
+
+    private fun withNotificationPermission(action: () -> Unit) {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            action()
+        } else {
+            pendingCompile = action
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            pendingCompile?.also { pendingCompile = null; it() }
+        }
+    }
+
+    private companion object {
+        const val NOTIFICATION_PERMISSION_REQUEST = 3201
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

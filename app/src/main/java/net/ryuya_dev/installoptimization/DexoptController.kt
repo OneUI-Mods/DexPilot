@@ -91,7 +91,8 @@ internal class DexoptController(private val context: Context, private val cpuPro
     }
 
     private fun compile(targets: List<InstalledApp>, batch: Boolean) {
-        if (mutableState.value?.rootReady != true) return
+        if (mutableState.value?.rootReady != true || mutableState.value?.busy == true) return
+        CompileNotificationService.begin(context, targets.size, targets.first().label, batch)
         start { previous ->
             var compiled = 0
             var unchanged = 0
@@ -99,6 +100,8 @@ internal class DexoptController(private val context: Context, private val cpuPro
             val priority = runCatching { cpuProfiles.commandPriority(batch) }.getOrNull()
             for (app in targets) {
                 if (stopRequested.get()) break
+                CompileNotificationService.update(context, targets.size,
+                    compiled + unchanged + failed, app.label)
                 mutableState.postValue(previous.copy(busy = true, summary = null,
                     progress = CompileProgress(targets.size, compiled + unchanged + failed, app.label)))
                 when (runCatching { RootShell.compile(app.packageName, priority) }.getOrDefault(CompileResult.FAILED)) {
@@ -108,6 +111,7 @@ internal class DexoptController(private val context: Context, private val cpuPro
                 }
             }
             val summary = CompileSummary(compiled, unchanged, failed, compiled + unchanged + failed < targets.size)
+            CompileNotificationService.finish(context, summary)
             load().copy(summary = summary)
         }
     }

@@ -65,4 +65,25 @@
     <string name="skip_thermal_standby_detail">端末が熱いときにSamsungがインストール前に入れる最大10秒の待機を省きます。</string>
     <string name="coalesce_settings_writes">パッケージ設定の保存を高速化</string>
     <string name="coalesce_settings_writes_detail">対応ファームウェアでは、待機中の保存をまとめ、関連する権限データが同じ間は計算済みのLinuxグループIDを再利用します。</string>
+
+    <!-- 手動コンパイルの通知 -->
+    <string name="notification_channel_compile">手動コンパイル</string>
+    <string name="notification_channel_compile_description">手動で開始したコンパイルの進行状況を表示します。</string>
+    <string name="notification_compile_title_batch">アプリをコンパイル中</string>
+    <string name="notification_compile_title_single">%1$sをコンパイル中</string>
+    <string name="notification_compile_preparing">準備中…</string>
+    <string name="notification_compile_progress">%1$d / %2$d · %3$s</string>
+    <string name="notification_compile_stopping">%1$sの完了後に停止します…</string>
+    <string name="notification_action_stop">停止</string>
+    <string name="notification_compile_done_batch">コンパイルが完了しました</string>
+    <string name="notification_compile_done_single">%1$sをコンパイルしました</string>
+    <string name="notification_compile_unchanged_single">%1$sはすでに最新です</string>
+    <string name="notification_compile_stopped">コンパイルを停止しました</string>
+    <string name="notification_compile_failed_batch">コンパイルに失敗しました</string>
+    <string name="notification_compile_failed_single">%1$sをコンパイルできませんでした</string>
+    <string name="notification_compile_failed_detail">DexPilotを開いてroot権限を確認し、再試行してください。</string>
+
+    <!-- インストール後の自動コンパイルの通知 -->
+    <string name="notification_channel_auto_compile">自動コンパイル</string>
+    <string name="notification_auto_compile_body">インストールしたアプリをバックグラウンドでコンパイル中…</string>
 </resources>

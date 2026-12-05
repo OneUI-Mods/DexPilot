@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class DeferredDexopt(
     private val art: DeferredArtAccess,
     private val enabled: () -> Boolean,
+    private val reportProgress: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     // Reserve a slot for cancellation, even when both ART invocations are running.
     private val worker = ScheduledThreadPoolExecutor(3) { task ->
@@ -151,6 +152,7 @@ internal class DeferredDexopt(
     private fun compile(name: String, signal: CancellationSignal) {
         var retry = false
         try {
+            runCatching { reportProgress(name, true) }
             when (art.compile(name, signal)) {
                 DeferredArtResult.DONE -> Log.i(TAG, "INSTALL_OPTIMIZATION_DEFERRED_FINISHED")
                 DeferredArtResult.NO_CODE -> Unit
@@ -159,6 +161,7 @@ internal class DeferredDexopt(
         } catch (error: Exception) {
             Log.w(TAG, "Deferred compilation failed", error)
         } finally {
+            runCatching { reportProgress(name, false) }
             synchronized(this) {
                 active.remove(name)
                 if (retry && enabled()) waiting.add(name)
