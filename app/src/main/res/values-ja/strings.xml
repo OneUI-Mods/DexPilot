@@ -76,12 +76,11 @@
     <string name="notification_compile_stopping">%1$sの完了後に停止します…</string>
     <string name="notification_action_stop">停止</string>
     <string name="notification_compile_done_batch">コンパイルが完了しました</string>
-    <string name="notification_compile_done_single">%1$sをコンパイルしました</string>
-    <string name="notification_compile_unchanged_single">%1$sはすでに最新です</string>
+    <string name="notification_compile_done_single">コンパイルしました</string>
+    <string name="notification_compile_unchanged_single">すでにコンパイル済みです</string>
     <string name="notification_compile_stopped">コンパイルを停止しました</string>
     <string name="notification_compile_failed_batch">コンパイルに失敗しました</string>
-    <string name="notification_compile_failed_single">%1$sをコンパイルできませんでした</string>
-    <string name="notification_compile_failed_detail">DexPilotを開いてroot権限を確認し、再試行してください。</string>
+    <string name="notification_compile_failed_single">コンパイルできませんでした</string>
 
     <!-- インストール後の自動コンパイルの通知 -->
     <string name="notification_channel_auto_compile">自動コンパイル</string>

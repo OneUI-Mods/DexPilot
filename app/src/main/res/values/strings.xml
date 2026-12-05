@@ -78,12 +78,11 @@
     <string name="notification_compile_stopping">Stopping after %1$s…</string>
     <string name="notification_action_stop">Stop</string>
     <string name="notification_compile_done_batch">Compilation finished</string>
-    <string name="notification_compile_done_single">%1$s compiled</string>
-    <string name="notification_compile_unchanged_single">%1$s was already up to date</string>
+    <string name="notification_compile_done_single">Compiled</string>
+    <string name="notification_compile_unchanged_single">Already compiled</string>
     <string name="notification_compile_stopped">Compilation stopped</string>
     <string name="notification_compile_failed_batch">Compilation failed</string>
-    <string name="notification_compile_failed_single">Couldn’t compile %1$s</string>
-    <string name="notification_compile_failed_detail">Open DexPilot to check root access and try again.</string>
+    <string name="notification_compile_failed_single">Couldn’t compile</string>
 
     <!-- Automatic post-install compilation notification -->
     <string name="notification_channel_auto_compile">Automatic compilation</string>

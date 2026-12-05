@@ -103,15 +103,15 @@ internal class CompileNotificationService : Service() {
         val title = when {
             summary.cancelled -> getString(R.string.notification_compile_stopped)
             summary.failed > 0 -> if (batch) getString(R.string.notification_compile_failed_batch)
-                else getString(R.string.notification_compile_failed_single, label)
+                else getString(R.string.notification_compile_failed_single)
             batch -> getString(R.string.notification_compile_done_batch)
-            summary.compiled > 0 -> getString(R.string.notification_compile_done_single, label)
-            else -> getString(R.string.notification_compile_unchanged_single, label)
+            summary.compiled > 0 -> getString(R.string.notification_compile_done_single)
+            else -> getString(R.string.notification_compile_unchanged_single)
         }
         val body = if (batch) getString(
             if (summary.cancelled) R.string.compile_stopped else R.string.compile_finished,
             summary.compiled, summary.unchanged, summary.failed,
-        ) else if (summary.failed > 0) getString(R.string.notification_compile_failed_detail) else ""
+        ) else label
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_compile)
             .setContentTitle(title)
