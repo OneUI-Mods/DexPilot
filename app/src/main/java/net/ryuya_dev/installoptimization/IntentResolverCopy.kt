@@ -57,7 +57,8 @@ internal class IntentResolverCopy private constructor(
     companion object {
         fun resolve(loader: ClassLoader): IntentResolverCopy {
             check(InstallerFramework.supports(InstallerFramework.Feature.SETTINGS_WRITE))
-            val base = loader.loadClass("com.android.server.IntentResolver")
+            val dex = InstallDexResolvers.resolveIntentResolverCopy()
+            val base = loader.loadClass(dex?.baseClass ?: "com.android.server.IntentResolver")
             val target = base.getDeclaredMethod("copyInto", ArrayMap::class.java, ArrayMap::class.java)
             val resolvers = listOf("ActivityIntentResolver", "ReceiverIntentResolver", "ServiceIntentResolver")
                 .map { loader.loadClass("com.android.server.pm.resolution.ComponentResolver\$" + it) }

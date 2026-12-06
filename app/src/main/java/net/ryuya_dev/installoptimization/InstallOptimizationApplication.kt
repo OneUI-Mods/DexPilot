@@ -47,6 +47,10 @@ class InstallOptimizationApplication : Application() {
                     preferences = null
                     mutableMode.value = ModeState(selection = mutableMode.value?.selection ?: InstallMode.STOCK)
                     worker.execute {
+                        DexKitProvider.remoteCache = runCatching {
+                            bound.getRemotePreferences(DexFeatureCache.REMOTE_GROUP)
+                        }.getOrNull()
+                        DexKitProvider.warmupAll(this@InstallOptimizationApplication)
                         val loaded = runCatching {
                             val settings = bound.getRemotePreferences(InstallMode.GROUP)
                             val enabled = bound.scope.any { it == "system" || it == "android" }

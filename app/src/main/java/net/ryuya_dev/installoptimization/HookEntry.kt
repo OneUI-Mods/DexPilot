@@ -57,6 +57,9 @@ class HookEntry : XposedModule() {
 
     private fun register(loader: ClassLoader): Boolean {
         if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return false
+        DexFeatureCache.configureRemote(
+            runCatching { getRemotePreferences(DexFeatureCache.REMOTE_GROUP) }.getOrNull(),
+        )
         return runCatching {
             val dexopt = InstallDexoptAccess.resolve(loader)
             val deferredInstall = registerDeferred(loader)
@@ -90,7 +93,8 @@ class HookEntry : XposedModule() {
     }
 
     private fun registerThermalStandby(loader: ClassLoader): Boolean = runCatching {
-        val utility = loader.loadClass("com.samsung.android.server.pm.install.ThermalInstallThrottlingUtils")
+        val dex = InstallDexResolvers.resolveThermalStandby()
+        val utility = loader.loadClass(dex?.utilityClass ?: "com.samsung.android.server.pm.install.ThermalInstallThrottlingUtils")
         val target = utility.getDeclaredMethod("getInstallDelayByThermal", Int::class.javaPrimitiveType)
         check(Modifier.isStatic(target.modifiers) && target.returnType == Long::class.javaPrimitiveType)
         hook(target).setId("samsung-install-thermal-standby")
@@ -236,9 +240,10 @@ class HookEntry : XposedModule() {
     }
 
     private fun registerRegistration(loader: ClassLoader): Boolean = runCatching {
-        val session = loader.loadClass("com.android.server.pm.PackageInstallerSession")
+        val dex = InstallDexResolvers.resolveRegistration()
+        val session = loader.loadClass(dex?.sessionClass ?: "com.android.server.pm.PackageInstallerSession")
         val begin = session.getDeclaredMethod("commit", IntentSender::class.java, Boolean::class.javaPrimitiveType)
-        val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
+        val helper = loader.loadClass(dex?.helperClass ?: "com.android.server.pm.InstallPackageHelper")
         val register = helper.getDeclaredMethod("commitPackagesLocked", List::class.java, IntArray::class.java)
         check(begin.returnType == Void.TYPE && register.returnType == Void.TYPE)
         val boost = RegistrationBoost()
@@ -422,8 +427,9 @@ internal class InstallDexoptAccess private constructor(
     companion object {
         @SuppressLint("PrivateApi", "BlockedPrivateApi", "SoonBlockedPrivateApi")
         fun resolve(loader: ClassLoader): InstallDexoptAccess {
-            val request = loader.loadClass("com.android.server.pm.InstallRequest")
-            val helper = loader.loadClass("com.android.server.pm.DexOptHelper")
+            val dex = InstallDexResolvers.resolveInstallDexopt()
+            val request = loader.loadClass(dex?.requestClass ?: "com.android.server.pm.InstallRequest")
+            val helper = loader.loadClass(dex?.helperClass ?: "com.android.server.pm.DexOptHelper")
             val target = helper.getDeclaredMethod("getDexoptParamsByInstallRequest", request)
             val params = target.returnType
             check(params.name == "com.android.server.art.model.DexoptParams")
@@ -475,13 +481,15 @@ internal class BackgroundDexoptAccess private constructor(
 
     companion object {
         fun resolve(loader: ClassLoader): BackgroundDexoptAccess {
-            val art = loader.loadClass("com.android.server.art.ArtManagerLocal")
+            val dex = InstallDexResolvers.resolveArtManager()
+            val art = loader.loadClass(dex?.artClass ?: "com.android.server.art.ArtManagerLocal")
             val snapshot = loader.loadClass("com.android.server.pm.PackageManagerLocal\$FilteredSnapshot")
             val target = art.getMethod("getBatchDexoptParams", snapshot, String::class.java, CancellationSignal::class.java)
             val batch = target.returnType
-            check(batch.name == "com.android.server.art.model.BatchDexoptParams")
+            val batchName = dex?.batchParamsClass ?: "com.android.server.art.model.BatchDexoptParams"
+            check(batch.name == batchName)
             val getDexoptParams = batch.getMethod("getDexoptParams")
-            val builder = loader.loadClass("com.android.server.art.model.BatchDexoptParams\$Builder")
+            val builder = loader.loadClass("$batchName\$Builder")
             val constructor = builder.getConstructor(List::class.java, getDexoptParams.returnType)
             val build = builder.getMethod("build")
             check(build.returnType == batch)

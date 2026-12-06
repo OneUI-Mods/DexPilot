@@ -32,5 +32,9 @@
                 <action android:name="net.ryuya_dev.installoptimization.DEFERRED_COMPILE"/>
             </intent-filter>
         </receiver>
+        <provider
+            android:name=".DexKitProvider"
+            android:authorities="${applicationId}.dexkit"
+            android:exported="true" />
     </application>
 </manifest>

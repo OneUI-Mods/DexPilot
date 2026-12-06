@@ -345,7 +345,9 @@ internal class DeferredArtAccess private constructor(
     companion object {
         @SuppressLint("PrivateApi")
         fun resolve(loader: ClassLoader): DeferredArtAccess {
-            val session = loader.loadClass("com.android.server.pm.PackageInstallerSession")
+            val regDex = InstallDexResolvers.resolveRegistration()
+            val artDex = InstallDexResolvers.resolveArtManager()
+            val session = loader.loadClass(regDex?.sessionClass ?: "com.android.server.pm.PackageInstallerSession")
             val id = session.getDeclaredField("sessionId").apply { isAccessible = true }
             check(id.type == Integer.TYPE)
             val finish = session.getDeclaredMethod("dispatchSessionFinished", Integer.TYPE, String::class.java, Bundle::class.java)
@@ -372,9 +374,10 @@ internal class DeferredArtAccess private constructor(
             val pm = loader.loadClass("com.android.server.pm.PackageManagerLocal")
             val snapshot = pm.getMethod("withFilteredSnapshot")
             check(AutoCloseable::class.java.isAssignableFrom(snapshot.returnType))
-            val art = loader.loadClass("com.android.server.art.ArtManagerLocal")
-            val params = loader.loadClass("com.android.server.art.model.DexoptParams")
-            val builder = loader.loadClass("com.android.server.art.model.DexoptParams\$Builder")
+            val art = loader.loadClass(artDex?.artClass ?: "com.android.server.art.ArtManagerLocal")
+            val paramsName = artDex?.dexoptParamsClass ?: "com.android.server.art.model.DexoptParams"
+            val params = loader.loadClass(paramsName)
+            val builder = loader.loadClass("$paramsName\$Builder")
             val direct = art.getMethod("dexoptPackage", snapshot.returnType, String::class.java, params)
             val result = direct.returnType
             val cancellable = runCatching {
@@ -383,7 +386,7 @@ internal class DeferredArtAccess private constructor(
             }.getOrNull()
             val finalStatus = result.getMethod("getFinalStatus")
             val successes = setOf(result.getField("DEXOPT_SKIPPED").getInt(null), result.getField("DEXOPT_PERFORMED").getInt(null))
-            val flags = loader.loadClass("com.android.server.art.model.ArtFlags")
+            val flags = loader.loadClass(artDex?.artFlagsClass ?: "com.android.server.art.model.ArtFlags")
             val primaryDex = flags.getField("FLAG_FOR_PRIMARY_DEX").getInt(null)
             val background = flags.getField("PRIORITY_BACKGROUND").getInt(null)
             val builderObject = builder.getConstructor(String::class.java, Integer.TYPE)

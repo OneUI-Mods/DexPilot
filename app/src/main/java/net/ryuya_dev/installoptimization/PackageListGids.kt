@@ -320,11 +320,12 @@ internal class PackageListGids private constructor(
 
     companion object {
         fun resolve(loader: ClassLoader): PackageListGids {
-            val settings = loader.loadClass("com.android.server.pm.Settings")
-            val service = loader.loadClass("com.android.server.pm.permission.PermissionManagerService")
-            val internal = loader.loadClass(service.name + "\$PermissionManagerServiceInternalImpl")
-            val permission = loader.loadClass("com.android.server.permission.access.permission.PermissionService")
-            val checker = loader.loadClass("com.android.server.permission.access.AccessCheckingService")
+            val dex = InstallDexResolvers.resolvePackageListGids()
+            val settings = loader.loadClass(dex?.settingsClass ?: "com.android.server.pm.Settings")
+            val service = loader.loadClass(dex?.permissionManagerClass ?: "com.android.server.pm.permission.PermissionManagerService")
+            val internal = loader.loadClass(dex?.permissionInternalClass ?: (service.name + "\$PermissionManagerServiceInternalImpl"))
+            val permission = loader.loadClass(dex?.permissionServiceClass ?: "com.android.server.permission.access.permission.PermissionService")
+            val checker = loader.loadClass(dex?.accessCheckingClass ?: "com.android.server.permission.access.AccessCheckingService")
             val writeList = settings.getDeclaredMethod("writePackageListLPrInternal", Int::class.javaPrimitiveType)
             val gids = internal.getDeclaredMethod("getGidsForUid", Int::class.javaPrimitiveType)
             val outer = internal.getDeclaredField("this\$0").apply { isAccessible = true }

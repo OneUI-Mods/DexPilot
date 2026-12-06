@@ -10,3 +10,7 @@
 # libxposed API / Vector 連携クラスを保持する。
 -keep class io.github.libxposed.** { *; }
 -dontwarn io.github.libxposed.**
+
+# DexKit JNI バインディングを保持する。
+-keep class org.luckypray.dexkit.** { *; }
+-dontwarn org.luckypray.dexkit.**

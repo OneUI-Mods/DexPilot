@@ -24,8 +24,9 @@ internal class InstallSettingsWrite private constructor(
         const val KEY = "coalesce_install_settings_writes"
 
         fun resolve(loader: ClassLoader): InstallSettingsWrite {
-            val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
-            val manager = loader.loadClass("com.android.server.pm.PackageManagerService")
+            val dex = InstallDexResolvers.resolveSettingsWrite()
+            val helper = loader.loadClass(dex?.helperClass ?: "com.android.server.pm.InstallPackageHelper")
+            val manager = loader.loadClass(dex?.managerClass ?: "com.android.server.pm.PackageManagerService")
             val commit = helper.getDeclaredMethod("commitPackagesLocked", List::class.java, IntArray::class.java)
             val write = manager.getDeclaredMethod("writeSettingsLPrTEMP", Boolean::class.javaPrimitiveType)
             val flush = manager.getDeclaredMethod("writeSettings", Boolean::class.javaPrimitiveType)
