@@ -13,12 +13,20 @@ android {
         applicationId 'net.ryuya_dev.installoptimization'
         minSdk 37
         targetSdk 37
-        versionCode 53
-        versionName '0.1.52'
+        versionCode 54
+        versionName '0.1.53'
     }
 
     buildFeatures {
         buildConfig true
+    }
+
+    buildTypes {
+        release {
+            debuggable false
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
     }
 
     compileOptions {
