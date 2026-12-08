@@ -1,0 +1,184 @@
+package net.ryuya_dev.installoptimization
+
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** DexPilot の SystemServerCrashGuard 動作を検証するユニットテスト。 */
+class SystemServerCrashGuardTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    @Test
+    fun blocksAllHooksAfterThreeConsecutiveIncompleteStartupsWithinWindow() {
+        val file = File(temp.root, "dexpilot_guard.properties")
+        val now = AtomicLong(1_000_000L)
+        val warnings = mutableListOf<String>()
+        val guard =
+            SystemServerCrashGuard(
+                stateFile = file,
+                moduleVersion = 56,
+                fingerprintProvider = { "fp-1" },
+                clockMs = { now.get() },
+                healthyDelayMs = 50_000L,
+                windowMs = 600_000L,
+                maxFailures = 3,
+                logWarn = { msg, _ -> warnings += msg },
+                logInfo = {},
+            )
+        try {
+            assertTrue(guard.beginAttempt(resetEpoch = 0L).allowed)
+            now.addAndGet(30_000L)
+            assertTrue(guard.beginAttempt(resetEpoch = 0L).allowed)
+            now.addAndGet(30_000L)
+            assertTrue(guard.beginAttempt(resetEpoch = 0L).allowed)
+            now.addAndGet(30_000L)
+            val blocked = guard.beginAttempt(resetEpoch = 0L)
+            assertFalse(blocked.allowed)
+            assertTrue(blocked.state.blocked)
+            assertEquals(3, blocked.state.failures)
+
+            now.addAndGet(30_000L)
+            assertFalse(guard.beginAttempt(resetEpoch = 0L).allowed)
+            assertTrue(warnings.any { it.contains("CRASH_GUARD_TRIPPED") })
+        } finally {
+            guard.shutdown()
+        }
+    }
+
+    @Test
+    fun resetsOnModuleVersionFingerprintAndManualEpochChange() {
+        val file = File(temp.root, "dexpilot_guard.properties")
+        val now = AtomicLong(2_000_000L)
+        var version = 56
+        var fingerprint = "fp-1"
+
+        fun createGuard() =
+            SystemServerCrashGuard(
+                stateFile = file,
+                moduleVersion = version,
+                fingerprintProvider = { fingerprint },
+                clockMs = { now.get() },
+                logWarn = { _, _ -> },
+                logInfo = {},
+            )
+
+        val guard1 = createGuard()
+        try {
+            repeat(3) {
+                assertTrue(guard1.beginAttempt(resetEpoch = 0L).allowed)
+                now.addAndGet(15_000L)
+            }
+            assertFalse(guard1.beginAttempt(resetEpoch = 0L).allowed)
+        } finally {
+            guard1.shutdown()
+        }
+
+        // モジュール版更新による自動解除
+        version = 57
+        val guard2 = createGuard()
+        try {
+            val afterVersion = guard2.beginAttempt(resetEpoch = 0L)
+            assertTrue(afterVersion.allowed)
+            assertTrue(afterVersion.resetTriggered)
+
+            repeat(2) {
+                now.addAndGet(15_000L)
+                assertTrue(guard2.beginAttempt(resetEpoch = 0L).allowed)
+            }
+            now.addAndGet(15_000L)
+            assertFalse(guard2.beginAttempt(resetEpoch = 0L).allowed)
+        } finally {
+            guard2.shutdown()
+        }
+
+        // Build.FINGERPRINT 更新による自動解除
+        fingerprint = "fp-2"
+        val guard3 = createGuard()
+        try {
+            val afterFingerprint = guard3.beginAttempt(resetEpoch = 0L)
+            assertTrue(afterFingerprint.allowed)
+            assertTrue(afterFingerprint.resetTriggered)
+
+            repeat(2) {
+                now.addAndGet(15_000L)
+                assertTrue(guard3.beginAttempt(resetEpoch = 0L).allowed)
+            }
+            now.addAndGet(15_000L)
+            assertFalse(guard3.beginAttempt(resetEpoch = 0L).allowed)
+
+            // RemotePreferences の resetEpoch 更新による手動解除と、解除直後のクラッシュ計上維持
+            now.addAndGet(15_000L)
+            val afterManual = guard3.beginAttempt(resetEpoch = 1L)
+            assertTrue(afterManual.allowed)
+            assertTrue(afterManual.resetTriggered)
+            assertEquals(1L, afterManual.state.resetEpoch)
+
+            now.addAndGet(15_000L)
+            val nextCrash = guard3.beginAttempt(resetEpoch = 1L)
+            assertTrue(nextCrash.allowed)
+            assertFalse(nextCrash.resetTriggered)
+            assertEquals(1, nextCrash.state.failures)
+        } finally {
+            guard3.shutdown()
+        }
+    }
+
+    @Test
+    fun supportsDelayedHealthyCancellationOnHotReloadAndLogsIoWarnings() {
+        val file = File(temp.root, "dexpilot_guard.properties")
+        val now = AtomicLong(3_000_000L)
+        val healthyLatch = CountDownLatch(1)
+        val guard =
+            SystemServerCrashGuard(
+                stateFile = file,
+                moduleVersion = 56,
+                fingerprintProvider = { "fp-1" },
+                clockMs = { now.get() },
+                healthyDelayMs = 60L,
+                logWarn = { _, _ -> },
+                logInfo = { if (it.contains("CRASH_GUARD_HEALTHY")) healthyLatch.countDown() },
+            )
+        try {
+            assertTrue(guard.beginAttempt(resetEpoch = 0L).allowed)
+            guard.scheduleHealthy()
+            guard.cancelScheduledHealthy()
+            Thread.sleep(100L)
+            assertEquals(1L, healthyLatch.count)
+
+            // ホットリロード時は直前の未完了状態をクラッシュ扱いしない
+            now.addAndGet(10_000L)
+            val reloadAttempt = guard.beginAttempt(resetEpoch = 0L, isHotReload = true)
+            assertTrue(reloadAttempt.allowed)
+            assertEquals(0, reloadAttempt.state.failures)
+
+            guard.scheduleHealthy()
+            assertTrue(healthyLatch.await(2, TimeUnit.SECONDS))
+        } finally {
+            guard.shutdown()
+        }
+
+        val dir = temp.newFolder("unwritable_dir")
+        val warnings = mutableListOf<String>()
+        val ioGuard =
+            SystemServerCrashGuard(
+                stateFile = dir,
+                moduleVersion = 56,
+                fingerprintProvider = { "fp-1" },
+                logWarn = { msg, _ -> warnings += msg },
+                logInfo = {},
+            )
+        try {
+            assertTrue(ioGuard.beginAttempt(resetEpoch = 0L).allowed)
+            assertTrue(warnings.isNotEmpty())
+        } finally {
+            ioGuard.shutdown()
+        }
+    }
+}

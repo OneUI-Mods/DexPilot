@@ -3,7 +3,6 @@ package net.ryuya_dev.installoptimization
 import android.Manifest
 import android.content.pm.PackageManager
 import android.content.res.Configuration
-import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -44,6 +43,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cpuSelectors: Map<CpuWorkload, MaterialAutoCompleteTextView>
     private var cpuOptionMaximum = 0
     private lateinit var connectionHint: TextView
+    private lateinit var crashGuardStatus: TextView
+    private lateinit var resetCrashGuard: MaterialButton
     private lateinit var modeDescription: TextView
     private lateinit var refresh: MaterialButton
     private lateinit var compileAll: MaterialButton
@@ -100,6 +101,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
         connectionHint = findViewById(R.id.framework_status)
+        crashGuardStatus = findViewById(R.id.crash_guard_status)
+        resetCrashGuard = findViewById<MaterialButton>(R.id.reset_crash_guard).apply {
+            setOnClickListener { app.resetCrashGuard() }
+        }
         refresh = findViewById(R.id.reload_apps)
         compileAll = findViewById(R.id.compile_all)
         compilePartialAndUncompiled = findViewById(R.id.compile_partial_uncompiled)
@@ -220,8 +225,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMode() {
-        val supported = Build.MANUFACTURER.equals("samsung", ignoreCase = true)
-        val connected = supported && mode.framework != null && !mode.saving
+        // メーカー名による制限は設けず、Xposed 接続状態とフレームワーク側の契約一致で動作する
+        val connected = mode.framework != null && !mode.saving
         val modeIndex = mode.selection.ordinal
         modeSelector.setText(getString(modeLabels[modeIndex]), false)
         modeDescription.setText(modeDescriptions[modeIndex])
@@ -235,7 +240,6 @@ class MainActivity : AppCompatActivity() {
         coalesceSettingsWrites.isEnabled = connected
         renderCpuOptions(connected && !dex.busy)
         connectionHint.text = when {
-            !supported -> getString(R.string.galaxy_required)
             mode.saving -> getString(R.string.applying_mode)
             mode.cpuIssue == CpuIssue.ROOT_REQUIRED -> getString(R.string.cpu_root_required)
             mode.cpuIssue == CpuIssue.RESETPROP_MISSING -> getString(R.string.cpu_resetprop_missing)
@@ -244,6 +248,25 @@ class MainActivity : AppCompatActivity() {
             mode.error -> getString(R.string.mode_error)
             mode.framework == null -> getString(R.string.vector_required)
             else -> getString(R.string.vector_connected, mode.framework)
+        }
+        resetCrashGuard.isEnabled = connected && !mode.crashGuardResetting
+        crashGuardStatus.text = when {
+            mode.framework == null -> getString(R.string.crash_guard_status_waiting)
+            mode.crashGuardResetError -> getString(R.string.crash_guard_reset_failed)
+            else -> when (val guard = mode.crashGuardStatus) {
+                is SystemServerCrashGuard.ReportedStatus.Blocked ->
+                    getString(R.string.crash_guard_status_blocked, guard.failures)
+                SystemServerCrashGuard.ReportedStatus.RESET_PENDING ->
+                    getString(R.string.crash_guard_status_reset_pending)
+                SystemServerCrashGuard.ReportedStatus.Healthy ->
+                    getString(R.string.crash_guard_status_normal)
+                SystemServerCrashGuard.ReportedStatus.UNKNOWN ->
+                    if (mode.crashGuardResetEpoch > 0L) {
+                        getString(R.string.crash_guard_status_reset_pending)
+                    } else {
+                        getString(R.string.crash_guard_status_normal)
+                    }
+            }
         }
     }
 

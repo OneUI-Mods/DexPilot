@@ -17,6 +17,13 @@
     <string name="vector_required">VectorでモジュールをAndroidシステムに適用し、フレームワークを一度再読み込みしてください。</string>
     <string name="framework_status_title">接続状態</string>
     <string name="vector_connected">%1$sに接続済み</string>
+    <string name="crash_guard_title">ブートループ保護</string>
+    <string name="crash_guard_status_waiting">Xposed 接続を待機しています。</string>
+    <string name="crash_guard_status_normal">保護有効（正常稼働中）</string>
+    <string name="crash_guard_status_blocked">連続 %1$d 回の未完了起動を検知したためフックを抑止中です。下のリセットまたはモジュール更新で解除されます。</string>
+    <string name="crash_guard_status_reset_pending">リセットを保存しました。次回の再起動またはリロード時にフックが再開されます。</string>
+    <string name="crash_guard_reset_button">保護状態をリセット</string>
+    <string name="crash_guard_reset_failed">リセット要求の保存に失敗しました。</string>
     <string name="galaxy_required">インストールフックには対応するGalaxy端末が必要です。</string>
     <string name="applying_mode">設定を適用中…</string>
     <string name="mode_error">設定を適用できませんでした。</string>

@@ -25,16 +25,20 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class HookEntry : XposedModule() {
+    private val crashGuard = SystemServerCrashGuard(
+        onStateReported = { state -> DexFeatureCache.reportCrashGuardAsync(state) },
+    )
     @Volatile private var hostLoader: ClassLoader? = null
     @Volatile private var preferences: SharedPreferences? = null
     @Volatile private var deferred: DeferredDexopt? = null
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
         hostLoader = param.classLoader
-        register(param.classLoader)
+        register(param.classLoader, isHotReload = false)
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
+        crashGuard.cancelScheduledHealthy()
         val loader = hostLoader ?: return false
         if (deferred?.allowReload() == false) return false
         param.setSavedInstanceState(loader)
@@ -43,25 +47,41 @@ class HookEntry : XposedModule() {
 
     override fun onHotReloaded(param: HotReloadedParam) {
         if (!param.isSystemServer) return
+        crashGuard.cancelScheduledHealthy()
         val loader = param.savedInstanceState as? ClassLoader ?: return
         hostLoader = loader
-        if (register(loader)) {
-            param.oldHookHandles.forEach { it.unhook() }
-            Log.i(TAG, "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+        val outcome = register(loader, isHotReload = true)
+        if (outcome != RegisterOutcome.FAILED) {
+            param.oldHookHandles.forEach { runCatching { it.unhook() } }
+            if (outcome == RegisterOutcome.REGISTERED) {
+                Log.i(TAG, "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}")
+            }
         }
     }
+
+    private enum class RegisterOutcome { REGISTERED, SUPPRESSED, FAILED }
 
     private fun settings(): SharedPreferences? = runCatching {
         preferences ?: getRemotePreferences(InstallMode.GROUP).also { preferences = it }
     }.getOrNull()
 
-    private fun register(loader: ClassLoader): Boolean {
-        if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true)) return false
+    private fun register(loader: ClassLoader, isHotReload: Boolean): RegisterOutcome {
+        // メーカー名によるハードコード縛りは行わず、SDK と services.jar / service-art.jar の契約一致で判定する
+        if (Build.VERSION.SDK_INT < 37) return RegisterOutcome.FAILED
+        val currentSettings = settings()
+        val resetEpoch = SystemServerCrashGuard.readResetEpoch(currentSettings)
+        val attempt = crashGuard.beginAttempt(resetEpoch = resetEpoch, isHotReload = isHotReload)
+        if (!attempt.allowed) {
+            Log.w(TAG, "CRASH_GUARD_SUPPRESSED all hooks skipped failures=${attempt.state.failures}")
+            return RegisterOutcome.SUPPRESSED
+        }
         DexFeatureCache.configureRemote(
             runCatching { getRemotePreferences(DexFeatureCache.REMOTE_GROUP) }.getOrNull(),
         )
+        var coreResolved = false
         return runCatching {
             val dexopt = InstallDexoptAccess.resolve(loader)
+            coreResolved = true
             val deferredInstall = registerDeferred(loader)
             val backgroundAvailable = registerBackground(loader)
             val registrationAvailable = registerRegistration(loader)
@@ -83,12 +103,17 @@ class HookEntry : XposedModule() {
                     }
                 }
             deferred = deferredInstall
-            settings()?.let(dexopt::restoreCpuAfterBoot)
+            currentSettings?.let(dexopt::restoreCpuAfterBoot)
+            crashGuard.scheduleHealthy()
             Log.i(TAG, "INSTALL_OPTIMIZATION_HOOK_READY background=$backgroundAvailable deferred=${deferredInstall != null} registration=$registrationAvailable thermalStandby=$thermalStandbyAvailable settingsCoalescing=$settingsCoalescingAvailable listGids=$listGidsAvailable intentCopy=$intentCopyAvailable")
-            true
+            RegisterOutcome.REGISTERED
         }.getOrElse {
+            if (!coreResolved) {
+                // コア契約不一致で 1 つもフック登録していない場合は未完了起動として誤計上しない
+                crashGuard.markHealthy()
+            }
             Log.w(TAG, "Unsupported install dexopt layout", it)
-            false
+            RegisterOutcome.FAILED
         }
     }
 

@@ -17,6 +17,13 @@
     <string name="vector_required">Enable the module for Android System in Vector and reload the framework once.</string>
     <string name="framework_status_title">Connection status</string>
     <string name="vector_connected">Connected to %1$s</string>
+    <string name="crash_guard_title">Bootloop protection</string>
+    <string name="crash_guard_status_waiting">Waiting for Xposed connection.</string>
+    <string name="crash_guard_status_normal">Protection active (normal).</string>
+    <string name="crash_guard_status_blocked">Hooks paused after %1$d consecutive incomplete startups. Reset below or update the module to re-enable.</string>
+    <string name="crash_guard_status_reset_pending">Reset saved. Hooks will resume on the next reboot or reload.</string>
+    <string name="crash_guard_reset_button">Reset crash protection</string>
+    <string name="crash_guard_reset_failed">Failed to save reset request.</string>
     <string name="galaxy_required">The installation hook requires a compatible Galaxy device.</string>
     <string name="applying_mode">Applying setting…</string>
     <string name="mode_error">Could not apply the setting.</string>
