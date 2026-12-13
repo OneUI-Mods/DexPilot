@@ -4,24 +4,38 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.LinearLayout.LayoutParams
+import android.widget.ListView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.graphics.ColorUtils
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsCompat.Type
+import androidx.core.widget.NestedScrollView
+import com.google.android.material.R.attr as Attr
+import com.google.android.material.R.style as Style
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.divider.MaterialDivider
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import com.google.android.material.textview.MaterialTextView
-import java.io.IOException
 
 internal object LicenseDocuments {
     fun button(context: Context): MaterialButton =
@@ -37,171 +51,299 @@ internal object LicenseDocuments {
 }
 
 class LicenseDocumentsActivity : AppCompatActivity() {
-    private data class Document(val title: String, val identifier: String?, val asset: String, val project: Boolean = false)
-    private lateinit var documents: List<Document>
+    private lateinit var root: LinearLayout
     private lateinit var toolbar: MaterialToolbar
-    private lateinit var body: LinearLayout
-    private lateinit var scroll: ScrollView
-    private var selected = -1
-    private var catalogOffset = 0
+    private lateinit var entries: List<LicenseEntry>
+    private var catalog: ListView? = null
+    private var reader: NestedScrollView? = null
+    private var selected: LicenseEntry? = null
+    private var query = ""
+    private var first = 0
+    private var offset = 0
+
+    private val detailBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = showCatalog()
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        documents = listOf(
-            Document(getString(R.string.license_project_title), "MIT", "ui-licenses/project.txt", project = true),
-            Document("AndroidX", "Apache-2.0", "ui-licenses/apache.txt"),
-            Document("Material Components", "Apache-2.0", "ui-licenses/apache.txt"),
-            Document("libxposed Service", "Apache-2.0", "ui-licenses/apache.txt"),
-        )
-        selected = state?.getInt("selected", -1)?.takeIf { it in documents.indices } ?: -1
-        catalogOffset = state?.getInt("catalogOffset") ?: 0
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, javaClass.simpleName)
-        val frame = FrameLayout(this).apply { setBackgroundColor(surface) }
-        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        frame.addView(column, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL))
+        val frame = FrameLayout(this)
+        val surface = MaterialColors.getColor(frame, Attr.colorSurface)
+        frame.setBackgroundColor(surface)
+        root = column()
+        frame.addView(root, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER_HORIZONTAL))
         frame.addOnLayoutChangeListener { view, left, _, right, _, _, _, _, _ ->
             val available = right - left - view.paddingLeft - view.paddingRight
             val width = if (available > dp(704)) dp(704) else -1
-            val layout = column.layoutParams
-            if (layout.width != width) {
-                layout.width = width
-                column.requestLayout()
+            if (root.layoutParams.width != width) {
+                root.layoutParams = root.layoutParams.apply { this.width = width }
             }
         }
         ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            val safe = insets.getInsets(Type.systemBars() or Type.displayCutout() or Type.ime())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
             insets
         }
+        setContentView(frame)
+        WindowCompat.getInsetsController(window, frame).apply {
+            val light = ColorUtils.calculateLuminance(surface) > 0.5
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+        ViewCompat.requestApplyInsets(frame)
         toolbar = MaterialToolbar(this).apply {
+            setBackgroundColor(surface)
             setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material)
             setNavigationContentDescription(R.string.license_back_action)
-            setNavigationOnClickListener { goBack() }
+            setNavigationOnClickListener { onBackPressedDispatcher.onBackPressed() }
         }
-        column.addView(toolbar, LinearLayout.LayoutParams(-1, -2))
-        body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPaddingRelative(dp(24), dp(12), dp(24), dp(32))
-        }
-        scroll = ScrollView(this).apply { addView(body) }
-        column.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(frame)
-        ViewCompat.requestApplyInsets(frame)
-        val iconsAreDark = androidx.core.graphics.ColorUtils.calculateLuminance(surface) > .5
-        WindowCompat.getInsetsController(window, frame).apply {
-            isAppearanceLightStatusBars = iconsAreDark
-            isAppearanceLightNavigationBars = iconsAreDark
-        }
+        root.addView(toolbar, -1, -2)
         onBackPressedDispatcher.addCallback(this, detailBack)
-        render(if (selected == -1) catalogOffset else state?.getInt("documentOffset") ?: 0)
+        entries = runCatching {
+            parseLicenses(getString(R.string.app_name)) { path ->
+                assets.open(path).bufferedReader().use { it.readText() }
+            }
+        }.getOrElse {
+            toolbar.setTitle(R.string.license_documents_title)
+            root.addView(label(getString(R.string.license_cannot_read)).apply { gravity = Gravity.CENTER })
+            return
+        }
+        query = state?.getString("query").orEmpty()
+        first = state?.getInt("first") ?: 0
+        offset = state?.getInt("offset") ?: 0
+        val id = state?.getString("entry")
+        val item = entries.find { it.id == id }
+        if (item == null) showCatalog() else showDetail(item, state)
+    }
+
+    private fun rememberPosition() {
+        catalog?.let {
+            first = it.firstVisiblePosition
+            offset = (it.getChildAt(0)?.top ?: it.paddingTop) - it.paddingTop
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putInt("selected", selected)
-        outState.putInt("catalogOffset", if (selected < 0) scroll.scrollY else catalogOffset)
-        outState.putInt("documentOffset", scroll.scrollY)
         super.onSaveInstanceState(outState)
+        rememberPosition()
+        outState.putInt("first", first)
+        outState.putInt("offset", offset)
+        outState.putString("query", query)
+        outState.putString("entry", selected?.id)
+        outState.putInt("scroll", reader?.scrollY ?: 0)
     }
 
-    private val detailBack = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() = goBack()
-    }
-
-    private fun goBack() {
-        if (selected < 0) finish() else {
-            selected = -1
-            render(catalogOffset)
-        }
-    }
-
-    private fun render(scrollOffset: Int = 0) {
-        detailBack.isEnabled = selected >= 0
-        body.removeAllViews()
+    private fun showCatalog() {
+        detailBack.isEnabled = false
+        selected = null
+        reader = null
+        root.removeViews(1, root.childCount - 1)
         toolbar.menu.clear()
-        if (selected < 0) {
-            toolbar.setTitle(R.string.license_documents_title)
-            section(R.string.license_app_section, documents.withIndex().filter { it.value.project })
-            section(R.string.license_libraries_section, documents.withIndex().filterNot { it.value.project })
-        } else {
-            showDocument(documents[selected])
+        toolbar.setTitle(R.string.license_documents_title)
+        root.addView(label(getString(R.string.catalog_summary, entries.size)).apply {
+            setPadding(dp(20), dp(4), dp(20), dp(12))
+        })
+        val list = ListView(this).apply {
+            divider = null
+            setPadding(dp(16), 0, dp(16), dp(24))
+            clipToPadding = false
+            isSaveEnabled = false
         }
-        scroll.post { scroll.scrollTo(0, scrollOffset) }
+        catalog = list
+        val empty = label(getString(R.string.catalog_empty)).apply { gravity = Gravity.CENTER }
+        val rows = CatalogRows()
+        list.emptyView = empty
+        list.adapter = rows
+        if (entries.size >= 4) {
+            val field = TextInputLayout(this).apply {
+                boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_NONE
+                isHintEnabled = false
+                background = rounded(Attr.colorSurfaceContainerHigh, 28)
+                setStartIconDrawable(android.R.drawable.ic_menu_search)
+                endIconMode = TextInputLayout.END_ICON_CLEAR_TEXT
+            }
+            val input = TextInputEditText(field.context).apply {
+                background = null
+                minHeight = dp(56)
+                setSingleLine()
+                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                hint = getString(R.string.catalog_search)
+                isSaveEnabled = false
+                setText(query)
+                setSelection(query.length)
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        query = s.toString()
+                        rows.filter()
+                        list.setSelection(0)
+                    }
+                })
+            }
+            field.addView(input, -1, -2)
+            root.addView(field, LayoutParams(-1, -2).apply { setMargins(dp(16), 0, dp(16), dp(4)) })
+        }
+        root.addView(empty, LayoutParams(-1, 0, 1f))
+        root.addView(list, LayoutParams(-1, 0, 1f))
+        list.setSelectionFromTop(first, offset)
     }
 
-    private fun section(title: Int, entries: List<IndexedValue<Document>>) {
-        if (entries.isEmpty()) return
-        val heading = label(getString(title), com.google.android.material.R.style.TextAppearance_Material3_TitleSmall).apply {
-            setTextColor(MaterialColors.getColor(this, androidx.appcompat.R.attr.colorPrimary))
-            isAccessibilityHeading = true
-            setPaddingRelative(dp(16), dp(4), 0, dp(8))
+    private inner class CatalogRows : BaseAdapter() {
+        private var items = entries.filter { it.matches(query) }
+
+        fun filter() {
+            items = entries.filter { it.matches(query) }
+            notifyDataSetChanged()
         }
-        body.addView(heading)
-        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val surface = MaterialCardView(this).apply {
-            cardElevation = 0f
-            radius = dp(20).toFloat()
-            strokeWidth = 0
-            setCardBackgroundColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurfaceContainerLow))
-            addView(rows)
-        }
-        body.addView(surface, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(20) })
-        entries.forEachIndexed { position, (index, document) ->
-            if (position > 0) rows.addView(MaterialDivider(this).apply {
-                dividerInsetStart = dp(16)
-                dividerInsetEnd = dp(16)
-            })
-            rows.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+
+        override fun getCount() = items.size
+        override fun getItem(position: Int) = items[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val item = items[position]
+            val start = items.getOrNull(position - 1)?.isApp != item.isApp
+            val end = items.getOrNull(position + 1)?.isApp != item.isApp
+            val group = column()
+            if (start) {
+                val title = if (item.isApp) R.string.catalog_app else R.string.catalog_libraries
+                group.addView(label(getString(title), Style.TextAppearance_Material3_TitleSmall,
+                    androidx.appcompat.R.attr.colorPrimary).apply {
+                    isAccessibilityHeading = true
+                    setPadding(dp(8), dp(18), dp(8), dp(8))
+                })
+            }
+            val row = LinearLayout(this@LicenseDocumentsActivity).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(56)
-                setPaddingRelative(dp(16), dp(12), dp(16), dp(12))
-                val selectable = android.util.TypedValue()
-                if (theme.resolveAttribute(android.R.attr.selectableItemBackground, selectable, true)) {
-                    setBackgroundResource(selectable.resourceId)
-                }
-                addView(label(document.title, com.google.android.material.R.style.TextAppearance_Material3_TitleMedium))
-                document.identifier?.let {
-                    addView(label(it, com.google.android.material.R.style.TextAppearance_Material3_BodySmall).apply {
-                        setTextColor(MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant))
-                    })
-                }
-                setOnClickListener {
-                    catalogOffset = scroll.scrollY
-                    selected = index
-                    render()
-                }
-            }, LinearLayout.LayoutParams(-1, -2))
+                minimumHeight = dp(64)
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                addView(metadata(item, false), LayoutParams(0, -2, 1f))
+                addView(label("›").apply {
+                    textSize = 20f
+                    gravity = Gravity.END
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }, dp(20), -2)
+            }
+            val card = card(20).apply {
+                val top = if (start) dp(20).toFloat() else 0f
+                val bottom = if (end) dp(20).toFloat() else 0f
+                shapeAppearanceModel = shapeAppearanceModel.toBuilder()
+                    .setTopLeftCornerSize(top).setTopRightCornerSize(top)
+                    .setBottomLeftCornerSize(bottom).setBottomRightCornerSize(bottom).build()
+                setOnClickListener { showDetail(item, null) }
+                addView(column().apply {
+                    addView(row, -1, -2)
+                    if (!end) addView(MaterialDivider(context).apply {
+                        dividerInsetStart = dp(16)
+                        dividerInsetEnd = dp(16)
+                    }, -1, -2)
+                }, -1, -2)
+            }
+            group.addView(card, -1, -2)
+            group.setOnClickListener { card.performClick() }
+            group.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            return group
         }
     }
 
-    private fun showDocument(document: Document) {
-        toolbar.title = document.title
-        val original = try {
-            assets.open(document.asset).bufferedReader().use { it.readText() }
-        } catch (_: IOException) {
-            body.addView(label(getString(R.string.license_cannot_read), com.google.android.material.R.style.TextAppearance_Material3_BodyLarge))
-            return
+    private fun metadata(item: LicenseEntry, detail: Boolean): LinearLayout {
+        val body = column()
+        val titleStyle = if (detail) Style.TextAppearance_Material3_TitleLarge
+            else Style.TextAppearance_Material3_TitleMedium
+        body.addView(label(item.title, titleStyle, Attr.colorOnSurface))
+        val meta = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val ink = if (detail) Attr.colorOnPrimaryContainer else Attr.colorOnSecondaryContainer
+        meta.addView(label(item.license, Style.TextAppearance_Material3_LabelSmall, ink).apply {
+            background = rounded(if (detail) Attr.colorPrimaryContainer else Attr.colorSecondaryContainer, 999)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }, -2, -2)
+        if (item.version.isNotBlank()) {
+            meta.addView(label(item.version, Style.TextAppearance_Material3_BodySmall).apply {
+                setPaddingRelative(dp(8), 0, 0, 0)
+            })
         }
-        toolbar.menu.add(R.string.license_copy_action).apply {
-            setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        body.addView(meta, LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        if (detail && !item.isApp) {
+            body.addView(label(item.id, Style.TextAppearance_Material3_BodySmall).apply {
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+        return body
+    }
+
+    private fun showDetail(item: LicenseEntry, state: Bundle?) {
+        rememberPosition()
+        catalog = null
+        selected = item
+        detailBack.isEnabled = true
+        WindowCompat.getInsetsController(window, root).hide(Type.ime())
+        root.removeViews(1, root.childCount - 1)
+        toolbar.title = item.title
+        toolbar.menu.add(android.R.string.copy).apply {
+            setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
             setOnMenuItemClickListener {
-                getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText(document.title, original))
+                val text = item.body
+                getSystemService(ClipboardManager::class.java)?.let { clipboard ->
+                    clipboard.setPrimaryClip(ClipData.newPlainText(item.title, text))
+                    Toast.makeText(this@LicenseDocumentsActivity, R.string.catalog_copied, Toast.LENGTH_SHORT).show()
+                }
                 true
             }
         }
-        val readingText = original.lineSequence().joinToString("\n") { it.trimStart() }
-        body.addView(label(readingText, com.google.android.material.R.style.TextAppearance_Material3_BodyLarge).apply {
-            setTextIsSelectable(true)
-            setPadding(0, dp(8), 0, 0)
+        val content = column().apply {
+            setPadding(dp(16), dp(12), dp(16), dp(28))
+            addView(metaCard(item), -1, -2)
+        }
+        val scroll = NestedScrollView(this)
+        reader = scroll
+        scroll.addView(content, -1, -2)
+        root.addView(scroll, LayoutParams(-1, 0, 1f))
+        content.addView(readerCard(item.body), LayoutParams(-1, -2).apply {
+            topMargin = dp(16)
         })
+        scroll.post { scroll.scrollTo(0, state?.getInt("scroll") ?: 0) }
     }
 
-    private fun label(value: String, style: Int) = MaterialTextView(this).apply {
-        text = value
+    private fun readerCard(value: String): MaterialCardView = card(16).apply {
+        setCardBackgroundColor(color(Attr.colorSurfaceContainerLowest))
+        strokeWidth = dp(1)
+        strokeColor = color(Attr.colorOutlineVariant)
+        setContentPadding(dp(16), dp(16), dp(16), dp(16))
+        addView(label(value, ink = Attr.colorOnSurface).apply {
+            setTextIsSelectable(true)
+            textSize = 14f
+            setLineSpacing(dp(4).toFloat(), 1f)
+        }, -1, -2)
+    }
+
+    private fun metaCard(item: LicenseEntry) = card(20).apply {
+        setContentPadding(dp(16), dp(16), dp(16), dp(16))
+        addView(metadata(item, true), -1, -2)
+    }
+
+    private fun card(corners: Int) = MaterialCardView(this).apply {
+        radius = dp(corners).toFloat()
+        cardElevation = 0f
+        strokeWidth = 0
+        setCardBackgroundColor(color(Attr.colorSurfaceContainerLow))
+    }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun label(value: String, style: Int = Style.TextAppearance_Material3_BodyMedium,
+                      ink: Int = Attr.colorOnSurfaceVariant) = MaterialTextView(this).apply {
         setTextAppearance(style)
+        setTextColor(color(ink))
+        text = value
     }
 
-    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+    private fun rounded(ink: Int, corners: Int) = GradientDrawable().apply {
+        setColor(color(ink))
+        cornerRadius = dp(corners).toFloat()
+    }
+
+    private fun color(attr: Int) = MaterialColors.getColor(root, attr)
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 }

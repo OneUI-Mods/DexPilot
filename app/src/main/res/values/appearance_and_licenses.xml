@@ -1,0 +1,11 @@
+<resources>
+    <string name="material_you" translatable="false">Material You</string>
+    <string name="material_you_description">Match app colors to your wallpaper (uses default blue theme when off)</string>
+    <string name="material_you_unavailable">Not supported on this device; using default blue theme</string>
+    <string name="catalog_app">This app</string>
+    <string name="catalog_libraries">Open-source libraries</string>
+    <string name="catalog_summary">App and open-source components (%1$d)</string>
+    <string name="catalog_search">Search by name, license or ID</string>
+    <string name="catalog_empty">No matching components</string>
+    <string name="catalog_copied">Copied</string>
+</resources>

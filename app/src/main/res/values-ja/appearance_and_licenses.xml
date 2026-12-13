@@ -1,0 +1,10 @@
+<resources>
+    <string name="material_you_description">壁紙の色に合わせたテーマカラーを適用します（オフ時は標準のブルーテーマ）</string>
+    <string name="material_you_unavailable">この端末では利用できないため、標準のブルーテーマを使用します</string>
+    <string name="catalog_app">このアプリ</string>
+    <string name="catalog_libraries">オープンソースライブラリ</string>
+    <string name="catalog_summary">このアプリと使用しているライブラリ（%1$d 件）</string>
+    <string name="catalog_search">名前・ライセンス・ID で検索</string>
+    <string name="catalog_empty">該当する項目がありません</string>
+    <string name="catalog_copied">コピーしました</string>
+</resources>
