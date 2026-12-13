@@ -1,0 +1,32 @@
+<resources>
+    <style name="AppTheme" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#ADC6FF</item>
+        <item name="colorOnPrimary">#002D6F</item>
+        <item name="colorPrimaryContainer">#0B44A3</item>
+        <item name="colorOnPrimaryContainer">#DCE6FF</item>
+        <item name="colorSecondary">#BBC6E4</item>
+        <item name="colorOnSecondary">#253048</item>
+        <item name="colorSecondaryContainer">#3B4760</item>
+        <item name="colorOnSecondaryContainer">#D7E2FF</item>
+        <item name="colorTertiary">#A6CCE3</item>
+        <item name="colorOnTertiary">#093448</item>
+        <item name="colorTertiaryContainer">#254B60</item>
+        <item name="colorOnTertiaryContainer">#C2E8FF</item>
+        <item name="colorError">#FFB4AB</item>
+        <item name="colorOnError">#690005</item>
+        <item name="colorErrorContainer">#93000A</item>
+        <item name="colorOnErrorContainer">#FFDAD6</item>
+        <item name="android:colorBackground">#111318</item>
+        <item name="colorSurface">#111318</item>
+        <item name="colorOnSurface">#E2E2E9</item>
+        <item name="colorSurfaceVariant">#444752</item>
+        <item name="colorOnSurfaceVariant">#C4C6D2</item>
+        <item name="colorOutline">#8E909C</item>
+        <item name="colorOutlineVariant">#444752</item>
+        <item name="colorSurfaceContainerLowest">#0C0E13</item>
+        <item name="colorSurfaceContainerLow">#191C22</item>
+        <item name="colorSurfaceContainer">#1D2026</item>
+        <item name="colorSurfaceContainerHigh">#282A31</item>
+        <item name="colorSurfaceContainerHighest">#33353D</item>
+    </style>
+</resources>
