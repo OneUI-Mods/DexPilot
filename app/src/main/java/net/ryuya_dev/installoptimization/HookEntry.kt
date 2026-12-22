@@ -10,6 +10,7 @@ import android.os.CancellationSignal
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import dev.ryuya.xposedkit.InlineDeoptimizer
 import io.github.libxposed.api.XposedInterface.ExceptionMode
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
@@ -82,14 +83,15 @@ class HookEntry : XposedModule() {
         return runCatching {
             val dexopt = InstallDexoptAccess.resolve(loader)
             coreResolved = true
-            val deferredInstall = registerDeferred(loader)
-            val backgroundAvailable = registerBackground(loader)
-            val registrationAvailable = registerRegistration(loader)
-            val thermalStandbyAvailable = registerThermalStandby(loader)
+            val deoptClasses = LinkedHashSet<Class<*>>()
+            val deferredInstall = registerDeferred(loader, deoptClasses)
+            val backgroundAvailable = registerBackground(loader, deoptClasses)
+            val registrationAvailable = registerRegistration(loader, deoptClasses)
+            val thermalStandbyAvailable = registerThermalStandby(loader, deoptClasses)
             val committing = ThreadLocal<Boolean>()
-            val settingsCoalescingAvailable = registerSettingsCoalescing(loader, committing)
-            val intentCopyAvailable = settingsCoalescingAvailable && registerIntentCopy(loader, committing)
-            val listGidsAvailable = registerPackageListGids(loader)
+            val settingsCoalescingAvailable = registerSettingsCoalescing(loader, committing, deoptClasses)
+            val intentCopyAvailable = settingsCoalescingAvailable && registerIntentCopy(loader, committing, deoptClasses)
+            val listGidsAvailable = registerPackageListGids(loader, deoptClasses)
             hook(dexopt.target).setId("install-dexopt-mode")
                 .setExceptionMode(ExceptionMode.PROTECTIVE)
                 .intercept { chain ->
@@ -102,6 +104,15 @@ class HookEntry : XposedModule() {
                         dexopt.adjust(chain.getArg(0), stock, mode, priority, deferredInstall)
                     }
                 }
+            deoptClasses += dexopt.target.declaringClass
+            // system_server 内では登録済みの対象をリフレクションだけでまとめて最適化解除する。
+            runCatching {
+                InlineDeoptimizer.deoptimizeClasses(
+                    this,
+                    *deoptClasses.toTypedArray(),
+                    onError = { member, error -> Log.w(TAG, "最適化解除に失敗しました: $member", error) },
+                )
+            }.onFailure { Log.w(TAG, "フック対象クラスの最適化解除に失敗しました", it) }
             deferred = deferredInstall
             currentSettings?.let(dexopt::restoreCpuAfterBoot)
             crashGuard.scheduleHealthy()
@@ -117,7 +128,7 @@ class HookEntry : XposedModule() {
         }
     }
 
-    private fun registerThermalStandby(loader: ClassLoader): Boolean = runCatching {
+    private fun registerThermalStandby(loader: ClassLoader, deoptClasses: MutableSet<Class<*>>): Boolean = runCatching {
         val dex = InstallDexResolvers.resolveThermalStandby()
         val utility = loader.loadClass(dex?.utilityClass ?: "com.samsung.android.server.pm.install.ThermalInstallThrottlingUtils")
         val target = utility.getDeclaredMethod("getInstallDelayByThermal", Int::class.javaPrimitiveType)
@@ -134,13 +145,14 @@ class HookEntry : XposedModule() {
                     stock
                 }
             }
+        deoptClasses += target.declaringClass
         true
     }.getOrElse {
         Log.w(TAG, "Samsung thermal install standby hook unavailable", it)
         false
     }
 
-    private fun registerPackageListGids(loader: ClassLoader): Boolean = runCatching {
+    private fun registerPackageListGids(loader: ClassLoader, deoptClasses: MutableSet<Class<*>>): Boolean = runCatching {
         val access = PackageListGids.resolve(loader)
         val scoped = ThreadLocal<PackageListGids.Scope>()
         access.resolveWarmup(loader)?.let { warmup ->
@@ -156,6 +168,7 @@ class HookEntry : XposedModule() {
                     }
                     result
                 }
+            deoptClasses += warmup.validated.declaringClass
         }
         hook(access.writeList).setId("package-list-gid-scope")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
@@ -174,6 +187,7 @@ class HookEntry : XposedModule() {
                     if (scope.hits > 0) Log.d(TAG, "PACKAGE_LIST_GIDS_REUSED hits=${scope.hits} prior=${scope.previousHits}")
                 }
             }
+        deoptClasses += access.writeList.declaringClass
         hook(access.getGids).setId("reuse-package-list-gids")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
@@ -182,13 +196,18 @@ class HookEntry : XposedModule() {
                 val uid = chain.getArg(0) as? Int ?: return@intercept chain.proceed()
                 scope.get(provider, uid) { chain.proceed() }
             }
+        deoptClasses += access.getGids.declaringClass
         true
     }.getOrElse {
         Log.w(TAG, "Package list GID reuse unavailable", it)
         false
     }
 
-    private fun registerIntentCopy(loader: ClassLoader, committing: ThreadLocal<Boolean>): Boolean = runCatching {
+    private fun registerIntentCopy(
+        loader: ClassLoader,
+        committing: ThreadLocal<Boolean>,
+        deoptClasses: MutableSet<Class<*>>,
+    ): Boolean = runCatching {
         val access = IntentResolverCopy.resolve(loader)
         hook(access.copyFrom).setId("install-intent-copy-from")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
@@ -199,6 +218,7 @@ class HookEntry : XposedModule() {
                     chain.proceed()
                 }
             }
+        deoptClasses += access.copyFrom.declaringClass
         hook(access.target).setId("install-intent-copy")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
@@ -208,13 +228,18 @@ class HookEntry : XposedModule() {
                     chain.proceed()
                 }
             }
+        deoptClasses += access.target.declaringClass
         true
     }.getOrElse {
         Log.d(TAG, "Install intent resolver copy unavailable", it)
         false
     }
 
-    private fun registerSettingsCoalescing(loader: ClassLoader, committing: ThreadLocal<Boolean>): Boolean = runCatching {
+    private fun registerSettingsCoalescing(
+        loader: ClassLoader,
+        committing: ThreadLocal<Boolean>,
+        deoptClasses: MutableSet<Class<*>>,
+    ): Boolean = runCatching {
         val access = InstallSettingsWrite.resolve(loader)
         val reportedFailure = AtomicBoolean()
         hook(access.commit).setId("install-settings-commit-scope")
@@ -231,6 +256,7 @@ class HookEntry : XposedModule() {
                     if (previous == null) committing.remove() else committing.set(previous)
                 }
             }
+        deoptClasses += access.commit.declaringClass
         hook(access.write).setId("install-settings-coalescing")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
@@ -240,8 +266,8 @@ class HookEntry : XposedModule() {
                 ) {
                     return@intercept chain.proceed()
                 }
-                // The stock wrapper invokes the same writer while holding the same reentrant lock.
-                // It also consumes the pending full write through the platform's normal path.
+                // 標準のラッパーは同じ再入可能ロックを保持して書き込み処理を呼び、
+                // 保留中の全体書き込みも通常の経路で消化する。
                 committing.remove()
                 try {
                     access.flush.invoke(service, false)
@@ -258,13 +284,15 @@ class HookEntry : XposedModule() {
                     committing.set(true)
                 }
             }
+        deoptClasses += access.write.declaringClass
+        deoptClasses += access.flush.declaringClass
         true
     }.getOrElse {
         Log.w(TAG, "Install settings write coalescing unavailable", it)
         false
     }
 
-    private fun registerRegistration(loader: ClassLoader): Boolean = runCatching {
+    private fun registerRegistration(loader: ClassLoader, deoptClasses: MutableSet<Class<*>>): Boolean = runCatching {
         val dex = InstallDexResolvers.resolveRegistration()
         val session = loader.loadClass(dex?.sessionClass ?: "com.android.server.pm.PackageInstallerSession")
         val begin = session.getDeclaredMethod("commit", IntentSender::class.java, Boolean::class.javaPrimitiveType)
@@ -279,18 +307,20 @@ class HookEntry : XposedModule() {
                 if (enabled()) boost.sample()
                 chain.proceed()
             }
+        deoptClasses += begin.declaringClass
         hook(register).setId("install-registration-cpus")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 if (enabled()) boost.duringRegistration { chain.proceed() } else chain.proceed()
             }
+        deoptClasses += register.declaringClass
         true
     }.getOrElse {
         Log.w(TAG, "Package registration CPU control unavailable", it)
         false
     }
 
-    private fun registerDeferred(loader: ClassLoader): DeferredDexopt? = runCatching {
+    private fun registerDeferred(loader: ClassLoader, deoptClasses: MutableSet<Class<*>>): DeferredDexopt? = runCatching {
         val access = DeferredArtAccess.resolve(loader)
         val queue = DeferredDexopt(access,
             { InstallMode.read(settings()) == InstallMode.COMPILE_AFTER },
@@ -306,6 +336,7 @@ class HookEntry : XposedModule() {
                 }
                 result
             }
+        deoptClasses += access.validated.declaringClass
         hook(access.finish).setId("compile-after-install")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
@@ -320,6 +351,7 @@ class HookEntry : XposedModule() {
                 }
                 result
             }
+        deoptClasses += access.finish.declaringClass
         queue
     }.getOrElse {
         Log.w(TAG, "Post-install compilation layout unsupported", it)
@@ -340,7 +372,7 @@ class HookEntry : XposedModule() {
         }.onFailure { Log.w(TAG, "Could not report deferred compilation", it) }
     }
 
-    private fun registerBackground(loader: ClassLoader): Boolean = runCatching {
+    private fun registerBackground(loader: ClassLoader, deoptClasses: MutableSet<Class<*>>): Boolean = runCatching {
         val layout = BackgroundDexoptAccess.resolve(loader)
         hook(layout.target).setId("automatic-background-dexopt")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
@@ -354,6 +386,7 @@ class HookEntry : XposedModule() {
                     runCatching { layout.withoutPackages(original) }.getOrDefault(original)
                 }
             }
+        deoptClasses += layout.target.declaringClass
         true
     }.getOrElse {
         Log.w(TAG, "Background dexopt layout unsupported", it)
@@ -386,7 +419,7 @@ internal class InstallDexoptAccess private constructor(
         if (now < nextBootRestore) return
         synchronized(this) {
             if (now < nextBootRestore) return
-            // A framework may expose preferences only after the first user unlock.
+            // フレームワークによっては初回のロック解除後に設定を取得できるようになる。
             nextBootRestore = if (now < TimeUnit.MINUTES.toMillis(15)) now + 5_000 else Long.MAX_VALUE
             val get = systemProperty ?: return
             val set = setSystemProperty ?: return
@@ -416,7 +449,7 @@ internal class InstallDexoptAccess private constructor(
             val args = installArgs.get(request) ?: return stock
             val cause = reason.invoke(stock) as String
             val filter = compilerFilter.invoke(stock) as String
-            // Keep DexPilot's own update out of the deferred queue so Vector can reload it.
+            // Vector が再読み込みできるように、DexPilot 自身の更新は遅延キューから除外する。
             val preferred = if (mode == InstallMode.COMPILE_AFTER &&
                 packageName?.get(request) == BuildConfig.APPLICATION_ID
             ) null else mode.filter(explicitFilter.get(args) as String?, cause, filter)

@@ -5,10 +5,10 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import dev.ryuya.xposedkit.CrashGuardPolicy
+import dev.ryuya.xposedkit.CrashGuardState
+import dev.ryuya.xposedkit.CrashGuardStorage
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.util.Properties
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 /**
  * system_server 向けブートループ防止 CrashGuard。
  *
- * 起動開始時に未完了フラグを一時ファイル＋fd.sync()＋原子リネームで永続化し、
+ * 起動開始時に未完了の試行回数を記録し、
  * 50 秒後のバックグラウンド遅延タスクで正常起動として確定する。
  * 600 秒窓で 3 回連続未完了起動が発生した場合は全 7 系統のフック登録を自動抑止し、
  * モジュール版更新・Build.FINGERPRINT 更新・RemotePreferences の resetEpoch 更新で解除する。
@@ -36,7 +36,7 @@ internal class SystemServerCrashGuard(
     private val logInfo: (String) -> Unit = { message -> Log.i(TAG, message) },
     private val onStateReported: ((GuardState) -> Unit)? = null,
 ) {
-    /** 永続化される保護状態のスナップショット。 */
+    /** アプリへの報告と起動判定に使う保護状態のスナップショット。 */
     internal data class GuardState(
         val moduleVersion: Int = 0,
         val fingerprint: String = "",
@@ -85,105 +85,51 @@ internal class SystemServerCrashGuard(
         val result =
             synchronized(lock) {
                 cancelScheduledHealthyLocked()
+                val hadExisting = stateFile.isFile
                 val existing = loadLocked()
-                val now = clockMs()
                 val fingerprint = fingerprintProvider()
-                val versionChanged = existing != null && existing.moduleVersion != moduleVersion
-                val fingerprintChanged = existing != null && existing.fingerprint != fingerprint
-                val epochChanged =
-                    existing != null && resetEpoch != null && existing.resetEpoch != resetEpoch
-                val resetTriggered = versionChanged || fingerprintChanged || epochChanged
-                val effectiveEpoch = resetEpoch ?: existing?.resetEpoch ?: 0L
+                val effectiveEpoch = resetEpoch ?: existing.resetEpoch
+                val epochChanged = resetEpoch != null && existing.resetEpoch != resetEpoch
+                val resetTriggered = hadExisting &&
+                    (existing.moduleVersion != moduleVersion || existing.scopeSignature != fingerprint || epochChanged)
+                val current = when {
+                    // キットの自動リセット対象に含まれない、世代を 0 に戻す変更にも対応する。
+                    epochChanged -> CrashGuardPolicy.evaluateHealthy(moduleVersion, fingerprint, effectiveEpoch)
+                    // 同じ起動中の再登録では、今回の加算分を先に差し引く。
+                    isHotReload && !resetTriggered && !existing.disabled && existing.strikes > 0 ->
+                        existing.copy(strikes = existing.strikes - 1)
+                    else -> existing
+                }
+                val (evalAllowed, nextKit) = CrashGuardPolicy.evaluateBegin(
+                    current = current,
+                    moduleVersion = moduleVersion,
+                    scopeSignature = fingerprint,
+                    resetEpoch = effectiveEpoch,
+                    nowMs = clockMs(),
+                    // キットの試行回数には、まだ失敗していない今回の起動も含まれる。
+                    maxStrikes = maxFailures + 1,
+                    strikeWindowMs = windowMs,
+                )
+                val allowed = evalAllowed && !nextKit.disabled
+                val state = nextKit.toGuardState()
+                // 保存に失敗しても、許可済みのフック登録は続行する。
+                if (nextKit != existing) saveLocked(nextKit)
 
-                val nextResult =
-                    when {
-                        existing == null || resetTriggered -> {
-                            val next =
-                                GuardState(
-                                    moduleVersion = moduleVersion,
-                                    fingerprint = fingerprint,
-                                    resetEpoch = effectiveEpoch,
-                                    pending = true,
-                                    pendingAtMs = now,
-                                    failures = 0,
-                                    windowStartMs = 0L,
-                                    blocked = false,
-                                )
-                            saveLocked(next)
-                            if (resetTriggered) {
-                                logInfo("CRASH_GUARD_RESET version=$moduleVersion epoch=$effectiveEpoch")
-                            }
-                            AttemptResult(allowed = true, state = next, resetTriggered = resetTriggered)
-                        }
-                        existing.blocked -> {
-                            logWarn("CRASH_GUARD_BLOCKED failures=${existing.failures} version=$moduleVersion", null)
-                            AttemptResult(allowed = false, state = existing)
-                        }
-                        existing.pending && !isHotReload -> {
-                            val elapsedFromPending =
-                                if (now >= existing.pendingAtMs) now - existing.pendingAtMs else 0L
-                            if (elapsedFromPending <= windowMs) {
-                                val elapsedFromWindow =
-                                    if (now >= existing.windowStartMs) now - existing.windowStartMs else 0L
-                                val withinWindow =
-                                    existing.failures > 0 &&
-                                        existing.windowStartMs > 0L &&
-                                        elapsedFromWindow <= windowMs
-                                val newFailures = if (withinWindow) existing.failures + 1 else 1
-                                val newWindowStart = if (withinWindow) existing.windowStartMs else now
-                                if (newFailures >= maxFailures) {
-                                    val blockedState =
-                                        existing.copy(
-                                            pending = false,
-                                            pendingAtMs = 0L,
-                                            failures = newFailures,
-                                            windowStartMs = newWindowStart,
-                                            blocked = true,
-                                        )
-                                    saveLocked(blockedState)
-                                    logWarn(
-                                        "CRASH_GUARD_TRIPPED failures=$newFailures/$maxFailures windowMs=$windowMs",
-                                        null,
-                                    )
-                                    AttemptResult(allowed = false, state = blockedState)
-                                } else {
-                                    val incremented =
-                                        existing.copy(
-                                            pending = true,
-                                            pendingAtMs = now,
-                                            failures = newFailures,
-                                            windowStartMs = newWindowStart,
-                                            blocked = false,
-                                        )
-                                    saveLocked(incremented)
-                                    logWarn(
-                                        "CRASH_GUARD_INCOMPLETE_PREVIOUS failures=$newFailures/$maxFailures",
-                                        null,
-                                    )
-                                    AttemptResult(allowed = true, state = incremented)
-                                }
-                            } else {
-                                val fresh =
-                                    existing.copy(
-                                        pending = true,
-                                        pendingAtMs = now,
-                                        failures = 0,
-                                        windowStartMs = 0L,
-                                        blocked = false,
-                                    )
-                                saveLocked(fresh)
-                                AttemptResult(allowed = true, state = fresh)
-                            }
-                        }
-                        else -> {
-                            val armed = existing.copy(pending = true, pendingAtMs = now)
-                            saveLocked(armed)
-                            AttemptResult(allowed = true, state = armed)
-                        }
-                    }
+                when {
+                    resetTriggered -> logInfo("CRASH_GUARD_RESET version=$moduleVersion epoch=$effectiveEpoch")
+                    !evalAllowed -> logWarn("CRASH_GUARD_BLOCKED failures=${state.failures} version=$moduleVersion", null)
+                    !allowed -> logWarn(
+                        "CRASH_GUARD_TRIPPED failures=${state.failures}/$maxFailures windowMs=$windowMs",
+                        null,
+                    )
+                    !isHotReload && state.failures > 0 -> logWarn(
+                        "CRASH_GUARD_INCOMPLETE_PREVIOUS failures=${state.failures}/$maxFailures",
+                        null,
+                    )
+                }
 
-                lastState = nextResult.state
-                nextResult
+                lastState = state
+                AttemptResult(allowed = allowed, state = state, resetTriggered = resetTriggered)
             }
         notifyReported(result.state)
         return result
@@ -224,21 +170,11 @@ internal class SystemServerCrashGuard(
             synchronized(lock) {
                 if (expectedGeneration != null && expectedGeneration != generation) return
                 scheduledHealthy = null
-                val base =
-                    loadLocked()
-                        ?: lastState
-                        ?: GuardState(moduleVersion = moduleVersion, fingerprint = fingerprintProvider())
-                val healthy =
-                    base.copy(
-                        moduleVersion = moduleVersion,
-                        fingerprint = fingerprintProvider(),
-                        pending = false,
-                        pendingAtMs = 0L,
-                        failures = 0,
-                        windowStartMs = 0L,
-                        blocked = false,
-                    )
-                saveLocked(healthy)
+                val effectiveEpoch =
+                    if (stateFile.isFile) loadLocked().resetEpoch else lastState?.resetEpoch ?: 0L
+                val nextKit = CrashGuardPolicy.evaluateHealthy(moduleVersion, fingerprintProvider(), effectiveEpoch)
+                saveLocked(nextKit)
+                val healthy = nextKit.toGuardState()
                 lastState = healthy
                 logInfo("CRASH_GUARD_HEALTHY version=$moduleVersion")
                 healthy
@@ -259,64 +195,41 @@ internal class SystemServerCrashGuard(
         }
     }
 
-    private fun loadLocked(): GuardState? {
-        if (!stateFile.exists()) return null
-        return try {
-            val props = Properties()
-            FileInputStream(stateFile).use { props.load(it) }
-            GuardState(
-                moduleVersion = props.getProperty(PROP_MODULE_VERSION)?.toIntOrNull() ?: 0,
-                fingerprint = props.getProperty(PROP_FINGERPRINT).orEmpty(),
-                resetEpoch = props.getProperty(PROP_RESET_EPOCH)?.toLongOrNull() ?: 0L,
-                pending = props.getProperty(PROP_PENDING)?.toBooleanStrictOrNull() ?: false,
-                pendingAtMs = props.getProperty(PROP_PENDING_AT)?.toLongOrNull() ?: 0L,
-                failures = props.getProperty(PROP_FAILURES)?.toIntOrNull() ?: 0,
-                windowStartMs = props.getProperty(PROP_WINDOW_START)?.toLongOrNull() ?: 0L,
-                blocked = props.getProperty(PROP_BLOCKED)?.toBooleanStrictOrNull() ?: false,
-            )
-        } catch (error: Throwable) {
-            logWarn("CRASH_GUARD_LOAD_FAILED path=${stateFile.path}", error)
-            null
-        }
+    private fun CrashGuardState.toGuardState(): GuardState {
+        val pending = !disabled && strikes > 0
+        val failures = if (disabled) maxFailures else (strikes - 1).coerceAtLeast(0)
+        return GuardState(
+            moduleVersion = moduleVersion,
+            fingerprint = scopeSignature,
+            resetEpoch = resetEpoch,
+            pending = pending,
+            pendingAtMs = if (pending) lastAttemptAtMs else 0L,
+            failures = failures,
+            windowStartMs = if (failures > 0) windowStartAtMs else 0L,
+            blocked = disabled,
+        )
     }
 
-    private fun saveLocked(state: GuardState) {
-        val temp = File("${stateFile.path}.tmp")
-        try {
-            stateFile.parentFile?.let { parent -> if (!parent.exists()) parent.mkdirs() }
-            val props =
-                Properties().apply {
-                    setProperty(PROP_MODULE_VERSION, state.moduleVersion.toString())
-                    setProperty(PROP_FINGERPRINT, state.fingerprint)
-                    setProperty(PROP_RESET_EPOCH, state.resetEpoch.toString())
-                    setProperty(PROP_PENDING, state.pending.toString())
-                    setProperty(PROP_PENDING_AT, state.pendingAtMs.toString())
-                    setProperty(PROP_FAILURES, state.failures.toString())
-                    setProperty(PROP_WINDOW_START, state.windowStartMs.toString())
-                    setProperty(PROP_BLOCKED, state.blocked.toString())
-                }
-            FileOutputStream(temp).use { out ->
-                props.store(out, "DexPilot SystemServer CrashGuard")
-                out.flush()
-                out.fd.sync()
-            }
-            if (!temp.renameTo(stateFile)) {
-                temp.delete()
-                logWarn("CRASH_GUARD_RENAME_FAILED path=${stateFile.path}", null)
-            }
-        } catch (error: Throwable) {
-            runCatching { if (temp.exists()) temp.delete() }
-            logWarn("CRASH_GUARD_SAVE_FAILED path=${stateFile.path}", error)
-        }
-    }
+    private fun loadLocked(): CrashGuardState =
+        CrashGuardStorage.read(stateFile, signatureKey = PROP_FINGERPRINT, onWarn = logWarn)
+
+    private fun saveLocked(nextKit: CrashGuardState) =
+        CrashGuardStorage.write(
+            stateFile,
+            nextKit,
+            signatureKey = PROP_FINGERPRINT,
+            comment = "DexPilot SystemServer CrashGuard",
+            onWarn = logWarn,
+        )
 
     companion object {
         const val STATE_FILE = "/data/system/dexpilot_crash_guard.properties"
         const val KEY_RESET_EPOCH = "crash_guard_reset_epoch"
-        const val WINDOW_MS = 600_000L
-        const val MAX_FAILURES = 3
-        const val HEALTHY_DELAY_MS = 50_000L
+        const val WINDOW_MS = CrashGuardPolicy.DEFAULT_STRIKE_WINDOW_MS
+        const val MAX_FAILURES = CrashGuardPolicy.DEFAULT_MAX_STRIKES
+        const val HEALTHY_DELAY_MS = CrashGuardPolicy.DEFAULT_SYSTEM_HEALTHY_DELAY_MS
 
+        // 旧形式のキー定数は互換性のために残し、キットには署名キーだけを指定する。
         private const val PROP_MODULE_VERSION = "module_version"
         private const val PROP_FINGERPRINT = "fingerprint"
         private const val PROP_RESET_EPOCH = "reset_epoch"

@@ -1,5 +1,7 @@
 package net.ryuya_dev.installoptimization
 
+import dev.ryuya.xposedkit.CrashGuardState
+import dev.ryuya.xposedkit.CrashGuardStorage
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -179,6 +181,104 @@ class SystemServerCrashGuardTest {
             assertTrue(warnings.isNotEmpty())
         } finally {
             ioGuard.shutdown()
+        }
+    }
+
+    @Test
+    fun countsThroughWindowBoundaryAndClearsAttemptsOnHealthy() {
+        val file = File(temp.root, "dexpilot_guard.properties")
+        val reported = mutableListOf<SystemServerCrashGuard.GuardState>()
+        var now = 10_000L
+        val guard = SystemServerCrashGuard(
+            stateFile = file,
+            moduleVersion = 56,
+            fingerprintProvider = { "fp-1" },
+            clockMs = { now },
+            windowMs = 1_000L,
+            logWarn = { _, _ -> },
+            logInfo = {},
+            onStateReported = { reported += it },
+        )
+        try {
+            val first = guard.beginAttempt(resetEpoch = 7L)
+            assertTrue(first.allowed)
+            assertFalse(first.resetTriggered)
+            assertTrue(first.state.pending)
+            assertEquals(now, first.state.pendingAtMs)
+            assertEquals(0, first.state.failures)
+            assertEquals(0L, first.state.windowStartMs)
+
+            now += 500L
+            assertEquals(1, guard.beginAttempt(resetEpoch = null).state.failures)
+            now += 500L
+            val boundary = guard.beginAttempt(resetEpoch = null)
+            assertTrue(boundary.allowed)
+            assertEquals(2, boundary.state.failures)
+            assertEquals(10_000L, boundary.state.windowStartMs)
+
+            now += 1L
+            val restarted = guard.beginAttempt(resetEpoch = null)
+            assertTrue(restarted.allowed)
+            assertFalse(restarted.resetTriggered)
+            assertEquals(first.state.copy(pendingAtMs = now), restarted.state)
+            assertEquals(restarted.state, reported.last())
+
+            guard.markHealthy()
+            assertEquals(SystemServerCrashGuard.GuardState(56, "fp-1", 7L), reported.last())
+            assertEquals(
+                CrashGuardState(moduleVersion = 56, scopeSignature = "fp-1", resetEpoch = 7L),
+                CrashGuardStorage.read(file, signatureKey = "fingerprint", fallbackSignatureKeys = emptyList()),
+            )
+        } finally {
+            guard.shutdown()
+        }
+    }
+
+    @Test
+    fun hotReloadPreservesFailuresAndBlockUntilEpochReturnsToZero() {
+        val logs = mutableListOf<String>()
+        val guard = SystemServerCrashGuard(
+            stateFile = File(temp.root, "dexpilot_guard.properties"),
+            moduleVersion = 56,
+            fingerprintProvider = { "fp-1" },
+            clockMs = { 10_000L },
+            maxFailures = 2,
+            logWarn = { message, _ -> logs += message },
+            logInfo = { logs += it },
+        )
+        try {
+            assertTrue(guard.beginAttempt(resetEpoch = 7L).allowed)
+            val second = guard.beginAttempt(resetEpoch = null)
+            assertTrue(second.allowed)
+            assertEquals(1, second.state.failures)
+            assertEquals(second, guard.beginAttempt(resetEpoch = null, isHotReload = true))
+
+            val blocked = guard.beginAttempt(resetEpoch = null)
+            assertFalse(blocked.allowed)
+            assertTrue(blocked.state.blocked)
+            assertFalse(blocked.state.pending)
+            assertEquals(0L, blocked.state.pendingAtMs)
+            assertEquals(2, blocked.state.failures)
+            assertEquals(blocked, guard.beginAttempt(resetEpoch = 7L, isHotReload = true))
+
+            val reset = guard.beginAttempt(resetEpoch = 0L, isHotReload = true)
+            assertTrue(reset.allowed)
+            assertTrue(reset.resetTriggered)
+            assertEquals(0L, reset.state.resetEpoch)
+            assertEquals(0, reset.state.failures)
+            assertEquals(1, guard.beginAttempt(resetEpoch = null).state.failures)
+            assertEquals(
+                listOf(
+                    "CRASH_GUARD_INCOMPLETE_PREVIOUS",
+                    "CRASH_GUARD_TRIPPED",
+                    "CRASH_GUARD_BLOCKED",
+                    "CRASH_GUARD_RESET",
+                    "CRASH_GUARD_INCOMPLETE_PREVIOUS",
+                ),
+                logs.map { it.substringBefore(' ') },
+            )
+        } finally {
+            guard.shutdown()
         }
     }
 }
