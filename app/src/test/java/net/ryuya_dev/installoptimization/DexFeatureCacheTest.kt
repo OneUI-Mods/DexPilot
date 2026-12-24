@@ -36,6 +36,71 @@ class DexFeatureCacheTest {
     }
 
     @Test
+    fun defaultWorkerTimesOutWhenIdle() {
+        val executor = DexFeatureCache.createDefaultBackgroundExecutor()
+        try {
+            assertTrue(executor.allowsCoreThreadTimeOut())
+            assertEquals(20L, executor.getKeepAliveTime(TimeUnit.SECONDS))
+            val worker = executor.submit<Thread> { Thread.currentThread() }.get(3, TimeUnit.SECONDS)
+            assertEquals("DexPilotDexCache", worker.name)
+            assertTrue(worker.isDaemon)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun shutdownStopsBothExecutorsAndSkipsReportsAndCacheMissesUntilReset() {
+        val jar = temp.newFile("services.jar")
+        val feature = InstallDexResolvers.FEATURE_INSTALL_DEXOPT
+        val calls = AtomicInteger()
+        fun configureCache() {
+            DexFeatureCache.cacheFile = File(temp.root, "cache.properties")
+            DexFeatureCache.fingerprintProvider = { "fp-1" }
+            DexFeatureCache.providerInvoker = {
+                calls.incrementAndGet()
+                null
+            }
+        }
+
+        configureCache()
+        assertNull(DexFeatureCache.resolve(feature, jar.path))
+        val worker = checkNotNull(DexFeatureCache.currentBackgroundExecutorForTest())
+        // 同じキューで先行する解決処理と重複防止キーの解除を待つ。
+        worker.submit {}.get(3, TimeUnit.SECONDS)
+        assertEquals(1, calls.get())
+        val ipc = checkNotNull(DexFeatureCache.ipcExecutorOrNull())
+        ipc.submit {}.get(3, TimeUnit.SECONDS)
+        val prefs = InMemorySharedPreferences()
+        prefs.edit().putString(
+            DexFeatureCache.buildKey(feature, jar),
+            DexFeatureCache.encode(true, mapOf("target" to "remote")),
+        ).apply()
+        DexFeatureCache.configureRemote(prefs)
+
+        DexFeatureCache.shutdown()
+        assertTrue(worker.awaitTermination(3, TimeUnit.SECONDS))
+        assertTrue(ipc.awaitTermination(3, TimeUnit.SECONDS))
+        DexFeatureCache.reportCrashGuardAsync(SystemServerCrashGuard.GuardState())
+        assertNull(DexFeatureCache.resolve(feature, jar.path))
+        assertNull(DexFeatureCache.currentBackgroundExecutorForTest())
+        assertNull(DexFeatureCache.ipcExecutorOrNull())
+        assertEquals(1, calls.get())
+
+        DexFeatureCache.resetForTest()
+        configureCache()
+        assertNull(DexFeatureCache.resolve(feature, jar.path))
+        val restarted = checkNotNull(DexFeatureCache.currentBackgroundExecutorForTest())
+        restarted.submit {}.get(3, TimeUnit.SECONDS)
+        assertEquals(2, calls.get())
+        val restartedIpc = checkNotNull(DexFeatureCache.ipcExecutorOrNull())
+        DexFeatureCache.resetForTest()
+        assertTrue(restarted.isShutdown)
+        assertTrue(restartedIpc.isShutdown)
+        assertNull(DexFeatureCache.currentBackgroundExecutorForTest())
+    }
+
+    @Test
     fun buildKeyIncludesSchemaVersionAndFingerprint() {
         val jar = temp.newFile("services.jar").apply { writeText("services") }
         val key1 =

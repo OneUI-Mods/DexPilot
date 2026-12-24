@@ -2,7 +2,7 @@
 
 [日本語](README.md) · [English](README.en.md) · [Signed APK](https://github.com/OneUI-Mods/DexPilot/releases/latest)
 
-DexPilot v0.1.59 is a Vector module for Galaxy devices running Android 17 (API 37) or later. Install or update the stable release through [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/DexPilot/releases/latest).
+DexPilot v0.1.61 is a Vector module for Galaxy devices running Android 17 (API 37) or later. Install or update the stable release through [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) or [GitHub Releases](https://github.com/OneUI-Mods/DexPilot/releases/latest).
 
 In Vector, scope the module to Android System and reload the framework once. After that, switch modes on the app’s Mode screen.
 

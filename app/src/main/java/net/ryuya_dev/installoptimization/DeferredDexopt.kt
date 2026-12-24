@@ -21,7 +21,7 @@ internal class DeferredDexopt(
     private val enabled: () -> Boolean,
     private val reportProgress: (String, Boolean) -> Unit = { _, _ -> },
 ) {
-    // Reserve a slot for cancellation, even when both ART invocations are running.
+    // ART の処理を 2 件並行で実行中でも、キャンセル用に 1 スレッドを確保する。
     private val worker = ScheduledThreadPoolExecutor(3) { task ->
         Thread({
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
@@ -44,7 +44,7 @@ internal class DeferredDexopt(
 
     fun begin(id: Int, isHotReloadModule: () -> Boolean) {
         if (!enabled()) return
-        // Reading the APK's ZIP directory must not block other install hooks on the queue lock.
+        // APK の ZIP ディレクトリの読み取り中に他のフックを待たせないよう、ロックの外で調べる。
         val hotReload = isHotReloadModule()
         synchronized(this) {
             val now = SystemClock.uptimeMillis()
@@ -52,7 +52,7 @@ internal class DeferredDexopt(
             if (now < frozenUntil) return
             installWindow.begin(id, now)
             cpuSample = null
-            // Keep one background compiler. Only yield the additional parallel slot.
+            // バックグラウンドのコンパイルは 1 件を残し、並行実行分だけを止める。
             if (active.size > 1 && !cancellationRequested) {
                 cancellationRequested = true
                 val signal = active.values.last()
@@ -94,7 +94,7 @@ internal class DeferredDexopt(
             return
         }
         val remaining = installWindow.remaining(now)
-        // Take the first sample inside the existing quiet window.
+        // 既存の待機時間内に初回の負荷を測定する。
         val delay = if (waiting.size > 1 && remaining > CPU_SAMPLE_MS) {
             remaining - CPU_SAMPLE_MS
         } else {
@@ -109,7 +109,7 @@ internal class DeferredDexopt(
             scheduled = null
             cpuSample.takeIf { waiting.size > 1 }
         }
-        // Keep filesystem and thermal reads off the install hooks and outside their lock.
+        // ファイルと温度の読み取りはインストール用フックの外で、ロックを保持せずに行う。
         val now = SystemClock.uptimeMillis()
         val cpu = if (previous != null || installWindowNeedsSample(token, now)) readCpuLoad(now) else null
         val parallel = cpu != null && previous != null &&
@@ -181,6 +181,22 @@ internal class DeferredDexopt(
         }
         frozenUntil = now + 10_000
         return true
+    }
+
+    /** ホットリロードが後段のゲートで拒否された場合に、リロード用の受付凍結を解除する。 */
+    @Synchronized
+    fun cancelReloadFreeze() {
+        frozenUntil = 0L
+    }
+
+    /** ホットリロード受理時や登録ロールバック時に遅延コンパイル用ワーカーを停止する。 */
+    fun shutdown() {
+        synchronized(this) {
+            scheduled?.cancel(false)
+            scheduled = null
+            scheduleToken++
+        }
+        worker.shutdownNow()
     }
 
     private companion object {

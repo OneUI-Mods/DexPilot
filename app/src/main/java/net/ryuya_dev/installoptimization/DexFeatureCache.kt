@@ -12,7 +12,11 @@ import java.util.Properties
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -52,24 +56,65 @@ internal object DexFeatureCache {
     @Volatile internal var providerInvoker: (String) -> CachedEntry? = ::callProviderWithTimeout
     @Volatile internal var backgroundExecutorOverride: Executor? = null
 
-    private val defaultBackgroundExecutor: Executor by lazy {
-        Executors.newSingleThreadExecutor { task ->
+    private val executorLock = Any()
+    private var defaultBackgroundExecutor: ThreadPoolExecutor? = null
+    private var ipcExecutor: ExecutorService? = null
+    private var isShutdown = false
+
+    internal fun createDefaultBackgroundExecutor(): ThreadPoolExecutor =
+        ThreadPoolExecutor(1, 1, 20L, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
             Thread(task, "DexPilotDexCache").apply { isDaemon = true }
+        }.apply {
+            allowCoreThreadTimeOut(true)
+        }
+
+    private fun backgroundExecutor(): Executor? {
+        backgroundExecutorOverride?.let { return it }
+        return synchronized(executorLock) {
+            if (isShutdown) return@synchronized null
+            defaultBackgroundExecutor ?: createDefaultBackgroundExecutor().also { defaultBackgroundExecutor = it }
         }
     }
 
-    private val ipcExecutor by lazy {
-        Executors.newCachedThreadPool { task ->
+    internal fun ipcExecutorOrNull(): ExecutorService? = synchronized(executorLock) {
+        if (isShutdown) return@synchronized null
+        ipcExecutor ?: Executors.newCachedThreadPool { task ->
             Thread(task, "DexPilotDexIpc").apply { isDaemon = true }
-        }
+        }.also { ipcExecutor = it }
     }
 
-    private fun backgroundExecutor(): Executor =
-        backgroundExecutorOverride ?: defaultBackgroundExecutor
+    internal fun currentBackgroundExecutorForTest(): ThreadPoolExecutor? =
+        synchronized(executorLock) { defaultBackgroundExecutor }
+
+    /** ホットリロード受理時に旧世代のワーカーとリモート設定への参照を解放する。 */
+    fun shutdown() {
+        releaseExecutors(shutdown = true)
+    }
+
+    private fun releaseExecutors(shutdown: Boolean) {
+        val (background, ipc) = synchronized(executorLock) {
+            isShutdown = shutdown
+            val executors = defaultBackgroundExecutor to ipcExecutor
+            defaultBackgroundExecutor = null
+            ipcExecutor = null
+            backgroundExecutorOverride = null
+            remotePrefs = null
+            // キューから破棄される未実行タスクは自身の終了処理でキーを外せない。
+            inFlight.clear()
+            executors
+        }
+        try {
+            background?.shutdownNow()
+        } finally {
+            ipc?.shutdownNow()
+        }
+    }
 
     /** system_server 側から参照する RemotePreferences を設定する。 */
     fun configureRemote(prefs: SharedPreferences?) {
-        remotePrefs = prefs
+        synchronized(executorLock) {
+            if (!isShutdown) remotePrefs = prefs
+        }
     }
 
     internal fun currentFingerprint(): String =
@@ -112,9 +157,10 @@ internal object DexFeatureCache {
 
     /** キャッシュミス時にバックグラウンド専用ワーカーで IPC 解決とディスク保存を実行する。 */
     private fun scheduleBackgroundResolve(feature: String, key: String) {
+        val executor = backgroundExecutor() ?: return
         if (!inFlight.add(key)) return
         runCatching {
-            backgroundExecutor().execute {
+            executor.execute {
                 try {
                     val entry = providerInvoker(feature)
                     if (entry != null) {
@@ -134,14 +180,16 @@ internal object DexFeatureCache {
     }
 
     private fun scheduleDiskWrite(key: String, entry: CachedEntry) {
-        runCatching { backgroundExecutor().execute { writeDisk(key, entry) } }
+        val executor = backgroundExecutor() ?: return
+        runCatching { executor.execute { writeDisk(key, entry) } }
             .onFailure { error -> logWarn("DEXKIT_DISK_SCHEDULE_FAILED key=$key", error) }
     }
 
     /** system_server の CrashGuard 状態を非同期でアプリ側 Provider へ報告する。 */
     fun reportCrashGuardAsync(state: SystemServerCrashGuard.GuardState) {
+        val executor = backgroundExecutor() ?: return
         runCatching {
-            backgroundExecutor().execute {
+            executor.execute {
                 val bundle = SystemServerCrashGuard.toReportBundle(state)
                 callProviderRawWithTimeout(DexKitProvider.METHOD_REPORT_GUARD, null, bundle)
             }
@@ -171,8 +219,9 @@ internal object DexFeatureCache {
     }
 
     private fun callProviderRawWithTimeout(method: String, arg: String?, extras: Bundle?): Bundle? {
-        val future =
-            ipcExecutor.submit(
+        val executor = ipcExecutorOrNull() ?: return null
+        val future = try {
+            executor.submit(
                 Callable<Bundle?> {
                     val activityThread = Class.forName("android.app.ActivityThread")
                     val current =
@@ -191,6 +240,10 @@ internal object DexFeatureCache {
                     }
                 },
             )
+        } catch (_: RejectedExecutionException) {
+            // 実行先の取得と投入の間に旧世代が停止された。
+            return null
+        }
         return try {
             future.get(IPC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (error: TimeoutException) {
@@ -268,9 +321,8 @@ internal object DexFeatureCache {
 
     /** ユニットテスト用に内部状態を初期化する。 */
     internal fun resetForTest() {
+        releaseExecutors(shutdown = false)
         memory.clear()
-        inFlight.clear()
-        remotePrefs = null
         cacheFile = File(CACHE_FILE)
         fingerprintProvider = { currentFingerprint() }
         logWarn = { message, error ->
@@ -279,6 +331,5 @@ internal object DexFeatureCache {
         logInfo = { message -> Log.i(TAG, message) }
         logDebug = { message -> Log.d(TAG, message) }
         providerInvoker = ::callProviderWithTimeout
-        backgroundExecutorOverride = null
     }
 }

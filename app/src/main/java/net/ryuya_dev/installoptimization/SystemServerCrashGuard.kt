@@ -9,9 +9,8 @@ import dev.ryuya.xposedkit.CrashGuardPolicy
 import dev.ryuya.xposedkit.CrashGuardState
 import dev.ryuya.xposedkit.CrashGuardStorage
 import java.io.File
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -67,10 +66,8 @@ internal class SystemServerCrashGuard(
     }
 
     private val lock = Any()
-    private val scheduler: ScheduledExecutorService =
-        Executors.newSingleThreadScheduledExecutor { task ->
-            Thread(task, "DexPilotCrashGuard").apply { isDaemon = true }
-        }
+    private var scheduler: ScheduledThreadPoolExecutor? = null
+    private var isShutdown = false
     private var scheduledHealthy: ScheduledFuture<*>? = null
     private var generation: Long = 0L
     private var lastState: GuardState? = null
@@ -135,13 +132,24 @@ internal class SystemServerCrashGuard(
         return result
     }
 
-    /** 起動 50 秒後に markHealthy() を実行するバックグラウンド遅延タスクを予約する。 */
+    private fun createScheduler(): ScheduledThreadPoolExecutor =
+        ScheduledThreadPoolExecutor(1) { task ->
+            Thread(task, "DexPilotCrashGuard").apply { isDaemon = true }
+        }.apply {
+            setKeepAliveTime(5_000L, TimeUnit.MILLISECONDS)
+            allowCoreThreadTimeOut(true)
+            removeOnCancelPolicy = true
+        }
+
+    /** 起動 50 秒後に正常起動を確定するタスクを予約する。 */
     fun scheduleHealthy() {
         synchronized(lock) {
+            if (isShutdown) return
             cancelScheduledHealthyLocked()
+            val executor = scheduler ?: createScheduler().also { scheduler = it }
             val expectedGeneration = generation
             scheduledHealthy =
-                scheduler.schedule(
+                executor.schedule(
                     { markHealthyInternal(expectedGeneration) },
                     healthyDelayMs,
                     TimeUnit.MILLISECONDS,
@@ -149,7 +157,7 @@ internal class SystemServerCrashGuard(
         }
     }
 
-    /** ホットリロード時に旧タイマーを解除する。 */
+    /** スケジューラを停止せず、現在の予約だけを解除する。 */
     fun cancelScheduledHealthy() {
         synchronized(lock) { cancelScheduledHealthyLocked() }
     }
@@ -159,16 +167,22 @@ internal class SystemServerCrashGuard(
         markHealthyInternal(expectedGeneration = null)
     }
 
-    /** スケジューラを停止する（テスト終了時の解放用）。 */
+    /** ホットリロード受理時およびテスト終了時に予約を破棄し、スケジューラを解放する。 */
     fun shutdown() {
-        synchronized(lock) { cancelScheduledHealthyLocked() }
-        scheduler.shutdownNow()
+        val executor = synchronized(lock) {
+            isShutdown = true
+            cancelScheduledHealthyLocked()
+            scheduler.also { scheduler = null }
+        }
+        executor?.shutdownNow()
     }
+
+    internal fun currentSchedulerForTest(): ScheduledThreadPoolExecutor? = synchronized(lock) { scheduler }
 
     private fun markHealthyInternal(expectedGeneration: Long?) {
         val updated =
             synchronized(lock) {
-                if (expectedGeneration != null && expectedGeneration != generation) return
+                if (expectedGeneration != null && (isShutdown || expectedGeneration != generation)) return
                 scheduledHealthy = null
                 val effectiveEpoch =
                     if (stateFile.isFile) loadLocked().resetEpoch else lastState?.resetEpoch ?: 0L

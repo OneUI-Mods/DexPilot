@@ -4,10 +4,12 @@ import dev.ryuya.xposedkit.CrashGuardState
 import dev.ryuya.xposedkit.CrashGuardStorage
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -16,6 +18,38 @@ import org.junit.rules.TemporaryFolder
 /** DexPilot の SystemServerCrashGuard 動作を検証するユニットテスト。 */
 class SystemServerCrashGuardTest {
     @get:Rule val temp = TemporaryFolder()
+
+    @Test
+    fun schedulerIsLazyTimesOutAndCannotRestartAfterShutdown() {
+        val healthy = CountDownLatch(1)
+        val guard = SystemServerCrashGuard(
+            stateFile = File(temp.root, "dexpilot_guard.properties"),
+            fingerprintProvider = { "fp-1" },
+            healthyDelayMs = 50_000L,
+            logWarn = { _, _ -> },
+            logInfo = { if (it.startsWith("CRASH_GUARD_HEALTHY")) healthy.countDown() },
+        )
+        try {
+            assertNull(guard.currentSchedulerForTest())
+            assertTrue(guard.beginAttempt(resetEpoch = 0L).allowed)
+            assertNull(guard.currentSchedulerForTest())
+            guard.scheduleHealthy()
+            val scheduler = checkNotNull(guard.currentSchedulerForTest())
+            assertTrue(scheduler.allowsCoreThreadTimeOut())
+            assertEquals(5_000L, scheduler.getKeepAliveTime(TimeUnit.MILLISECONDS))
+            assertTrue(scheduler.removeOnCancelPolicy)
+            val pending = scheduler.queue.single() as ScheduledFuture<*>
+
+            guard.shutdown()
+            assertTrue(pending.isCancelled)
+            assertTrue(scheduler.awaitTermination(3, TimeUnit.SECONDS))
+            guard.scheduleHealthy()
+            assertNull(guard.currentSchedulerForTest())
+            assertEquals(1L, healthy.count)
+        } finally {
+            guard.shutdown()
+        }
+    }
 
     @Test
     fun blocksAllHooksAfterThreeConsecutiveIncompleteStartupsWithinWindow() {
