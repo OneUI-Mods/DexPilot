@@ -22,6 +22,7 @@ import java.util.concurrent.TimeUnit
  * モジュール版更新・Build.FINGERPRINT 更新・RemotePreferences の resetEpoch 更新で解除する。
  */
 internal class SystemServerCrashGuard(
+    private val work: GenerationWork = GenerationWork(),
     private val stateFile: File = File(STATE_FILE),
     private val moduleVersion: Int = BuildConfig.VERSION_CODE,
     private val fingerprintProvider: () -> String = { currentFingerprint() },
@@ -136,8 +137,7 @@ internal class SystemServerCrashGuard(
         ScheduledThreadPoolExecutor(1) { task ->
             Thread(task, "DexPilotCrashGuard").apply { isDaemon = true }
         }.apply {
-            setKeepAliveTime(5_000L, TimeUnit.MILLISECONDS)
-            allowCoreThreadTimeOut(true)
+            setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
             removeOnCancelPolicy = true
         }
 
@@ -150,7 +150,7 @@ internal class SystemServerCrashGuard(
             val expectedGeneration = generation
             scheduledHealthy =
                 executor.schedule(
-                    { markHealthyInternal(expectedGeneration) },
+                    { work.run { markHealthyInternal(expectedGeneration) } },
                     healthyDelayMs,
                     TimeUnit.MILLISECONDS,
                 )
@@ -182,8 +182,10 @@ internal class SystemServerCrashGuard(
     private fun markHealthyInternal(expectedGeneration: Long?) {
         val updated =
             synchronized(lock) {
-                if (expectedGeneration != null && (isShutdown || expectedGeneration != generation)) return
+                if (isShutdown || (expectedGeneration != null && expectedGeneration != generation)) return
                 scheduledHealthy = null
+                scheduler?.shutdown()
+                scheduler = null
                 val effectiveEpoch =
                     if (stateFile.isFile) loadLocked().resetEpoch else lastState?.resetEpoch ?: 0L
                 val nextKit = CrashGuardPolicy.evaluateHealthy(moduleVersion, fingerprintProvider(), effectiveEpoch)
@@ -232,7 +234,7 @@ internal class SystemServerCrashGuard(
             stateFile,
             nextKit,
             signatureKey = PROP_FINGERPRINT,
-            comment = "DexPilot SystemServer CrashGuard",
+            comment = "DexPilot のシステム起動保護",
             onWarn = logWarn,
         )
 
@@ -269,6 +271,7 @@ internal class SystemServerCrashGuard(
         /** system_server からアプリ側 Provider へ報告するための Bundle を生成する。 */
         internal fun toReportBundle(state: GuardState): Bundle =
             Bundle().apply {
+                putBoolean(DexKitProvider.KEY_GUARD_PENDING, state.pending)
                 putBoolean(DexKitProvider.KEY_GUARD_BLOCKED, state.blocked)
                 putInt(DexKitProvider.KEY_GUARD_FAILURES, state.failures)
                 putInt(DexKitProvider.KEY_GUARD_MODULE_VERSION, state.moduleVersion)
@@ -282,8 +285,16 @@ internal class SystemServerCrashGuard(
             currentResetEpoch: Long,
             moduleVersion: Int = BuildConfig.VERSION_CODE,
             fingerprint: String = currentFingerprint(),
+        ): ReportedStatus = readReportedStatus(
+            DexKitProvider.guardStatusPrefs(context), currentResetEpoch, moduleVersion, fingerprint,
+        )
+
+        internal fun readReportedStatus(
+            prefs: SharedPreferences,
+            currentResetEpoch: Long,
+            moduleVersion: Int,
+            fingerprint: String,
         ): ReportedStatus {
-            val prefs = DexKitProvider.guardStatusPrefs(context)
             val hasReport = prefs.getBoolean(DexKitProvider.PREF_GUARD_HAS_REPORT, false)
             if (!hasReport) return ReportedStatus.UNKNOWN
             val reportedVersion = prefs.getInt(DexKitProvider.PREF_GUARD_MODULE_VERSION, -1)
@@ -298,7 +309,12 @@ internal class SystemServerCrashGuard(
             }
             val blocked = prefs.getBoolean(DexKitProvider.PREF_GUARD_BLOCKED, false)
             val failures = prefs.getInt(DexKitProvider.PREF_GUARD_FAILURES, 0)
-            return if (blocked) ReportedStatus.Blocked(failures) else ReportedStatus.Healthy
+            return when {
+                reportedEpoch != currentResetEpoch -> ReportedStatus.UNKNOWN
+                blocked -> ReportedStatus.Blocked(failures)
+                prefs.getBoolean(DexKitProvider.PREF_GUARD_PENDING, true) -> ReportedStatus.UNKNOWN
+                else -> ReportedStatus.Healthy
+            }
         }
     }
 }

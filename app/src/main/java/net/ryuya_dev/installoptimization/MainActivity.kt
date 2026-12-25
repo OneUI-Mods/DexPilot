@@ -28,7 +28,11 @@ import com.google.android.material.textfield.MaterialAutoCompleteTextView
 import com.google.android.material.textfield.TextInputEditText
 
 class MainActivity : AppCompatActivity() {
-    private var pendingCompile: (() -> Unit)? = null
+    private enum class Action { SINGLE, ALL, PARTIAL, RESUME, AUTO }
+    private data class PendingCompile(val action: Action, val packageName: String? = null, val ready: Boolean = false)
+    private var pendingCompile: PendingCompile? = null
+    private var visibleCount = 0
+    private lateinit var resume: MaterialButton
     private val app get() = application as InstallOptimizationApplication
     private var mode = ModeState()
     private var dex = DexScreen()
@@ -67,6 +71,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingCompile = Action.entries.firstOrNull { it.name == savedInstanceState?.getString("pending_action") }
+            ?.let { PendingCompile(it, savedInstanceState?.getString("pending_package"),
+                savedInstanceState?.getBoolean("pending_ready") == true) }
         setContentView(R.layout.activity_main)
         insertMaterialYouCard(findViewById(R.id.license_documents))
         findViewById<android.view.View>(R.id.license_documents).setOnClickListener { LicenseDocuments.show(this) }
@@ -113,13 +120,13 @@ class MainActivity : AppCompatActivity() {
         status = findViewById(R.id.apps_status)
         progress = findViewById(R.id.compile_progress)
         adapter = InstalledAppAdapter { packageName ->
-            if (!mode.saving) withNotificationPermission { app.dexopt.compileApp(packageName) }
+            if (!mode.saving) withNotificationPermission(Action.SINGLE, packageName)
         }
 
         modeSelector.setOnItemClickListener { _, _, position, _ ->
             val selection = modes[position]
             if (selection == InstallMode.COMPILE_AFTER) {
-                withNotificationPermission { app.selectMode(selection) }
+                withNotificationPermission(Action.AUTO)
             } else {
                 app.selectMode(selection)
             }
@@ -156,11 +163,13 @@ class MainActivity : AppCompatActivity() {
         }
         refresh.setOnClickListener { if (!mode.saving) app.dexopt.refresh() }
         compileAll.setOnClickListener {
-            if (!mode.saving) withNotificationPermission { app.dexopt.compileAll() }
+            if (!mode.saving) withNotificationPermission(Action.ALL)
         }
         compilePartialAndUncompiled.setOnClickListener {
-            if (!mode.saving) withNotificationPermission { app.dexopt.compilePartialAndUncompiled() }
+            if (!mode.saving) withNotificationPermission(Action.PARTIAL)
         }
+        resume = findViewById(R.id.resume_compile)
+        resume.setOnClickListener { if (!mode.saving) withNotificationPermission(Action.RESUME) }
         stop.setOnClickListener {
             app.dexopt.stopAfterCurrent()
             it.isEnabled = false
@@ -181,28 +190,63 @@ class MainActivity : AppCompatActivity() {
             override fun onTabUnselected(tab: TabLayout.Tab) = Unit
             override fun onTabReselected(tab: TabLayout.Tab) = Unit
         })
-        val initialTab = savedInstanceState?.getInt("tab", 0) ?: 0
+        val initialTab = savedInstanceState?.getInt("tab", 0)
+            ?: if (intent.getBooleanExtra(CompileNotificationService.SHOW_APPS, false)) 1 else 0
         tabs.selectTab(tabs.getTabAt(initialTab))
         show(initialTab)
 
         app.mode.observe(this) {
+            val controlsChanged = mode.saving != it.saving
             mode = it
             renderMode()
-            renderApps()
+            if (controlsChanged) renderControls()
+            dispatchPending()
         }
         app.dexopt.state.observe(this) {
+            val previous = dex
             dex = it
-            renderMode()
-            renderApps()
+            if (previous.busy != it.busy) renderMode()
+            if (previous.apps !== it.apps) renderApps() else {
+                if (previous.busy != it.busy || previous.rootReady != it.rootReady ||
+                    previous.remaining !== it.remaining || !it.loaded
+                ) renderControls()
+                renderProgress()
+            }
+            dispatchPending()
         }
     }
 
-    private fun withNotificationPermission(action: () -> Unit) {
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-            action()
-        } else {
-            pendingCompile = action
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
+    override fun onResume() {
+        super.onResume()
+        app.refreshCrashGuard()
+        if (pendingCompile != null &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingCompile = pendingCompile?.copy(ready = true)
+            dispatchPending()
+        }
+    }
+
+    private fun withNotificationPermission(action: Action, packageName: String? = null) {
+        val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        pendingCompile = PendingCompile(action, packageName, granted)
+        if (granted) dispatchPending()
+        else requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_PERMISSION_REQUEST)
+    }
+
+    private fun dispatchPending() {
+        val pending = pendingCompile?.takeIf { it.ready } ?: return
+        if (mode.saving || mode.crashGuardResetting) return
+        if (pending.action == Action.AUTO) {
+            if (mode.framework == null) return
+        } else if (!dex.loaded || dex.busy) return
+        pendingCompile = null
+        when (pending.action) {
+            Action.AUTO -> app.selectMode(InstallMode.COMPILE_AFTER)
+            Action.SINGLE -> pending.packageName?.let(app.dexopt::compileApp)
+            Action.ALL -> app.dexopt.compileAll()
+            Action.PARTIAL -> app.dexopt.compilePartialAndUncompiled()
+            Action.RESUME -> app.dexopt.resumeCompilation()
         }
     }
 
@@ -211,7 +255,9 @@ class MainActivity : AppCompatActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
-            pendingCompile?.also { pendingCompile = null; it() }
+            // 通知を許可しない場合も既存の手動操作は続行する。
+            pendingCompile = pendingCompile?.copy(ready = true)
+            dispatchPending()
         }
     }
 
@@ -222,12 +268,17 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("tab", findViewById<TabLayout>(R.id.tabs).selectedTabPosition)
         outState.putString("dex_filter", statusFilter?.name)
+        pendingCompile?.let {
+            outState.putString("pending_action", it.action.name)
+            outState.putString("pending_package", it.packageName)
+            outState.putBoolean("pending_ready", it.ready)
+        }
         super.onSaveInstanceState(outState)
     }
 
     private fun renderMode() {
         // メーカー名による制限は設けず、Xposed 接続状態とフレームワーク側の契約一致で動作する
-        val connected = mode.framework != null && !mode.saving
+        val connected = mode.framework != null && !mode.saving && !mode.crashGuardResetting
         val modeIndex = mode.selection.ordinal
         modeSelector.setText(getString(modeLabels[modeIndex]), false)
         modeDescription.setText(modeDescriptions[modeIndex])
@@ -250,7 +301,7 @@ class MainActivity : AppCompatActivity() {
             mode.framework == null -> getString(R.string.vector_required)
             else -> getString(R.string.vector_connected, mode.framework)
         }
-        resetCrashGuard.isEnabled = connected && !mode.crashGuardResetting
+        resetCrashGuard.isEnabled = connected
         crashGuardStatus.text = when {
             mode.framework == null -> getString(R.string.crash_guard_status_waiting)
             mode.crashGuardResetError -> getString(R.string.crash_guard_reset_failed)
@@ -262,11 +313,7 @@ class MainActivity : AppCompatActivity() {
                 SystemServerCrashGuard.ReportedStatus.Healthy ->
                     getString(R.string.crash_guard_status_normal)
                 SystemServerCrashGuard.ReportedStatus.UNKNOWN ->
-                    if (mode.crashGuardResetEpoch > 0L) {
-                        getString(R.string.crash_guard_status_reset_pending)
-                    } else {
-                        getString(R.string.crash_guard_status_normal)
-                    }
+                    getString(R.string.crash_guard_status_unknown)
             }
         }
     }
@@ -294,14 +341,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderApps(resetScroll: Boolean = false) {
-        val ready = dex.rootReady && !dex.busy && !mode.saving
         val visible = dex.apps.filter { it.matches(searchTerms, statusFilter) }
-            .map { AppRow(it, ready && it.canCompile) }
+        visibleCount = visible.size
         if (resetScroll) recycler.scrollToPosition(0)
         adapter.submitList(visible)
+        renderControls()
+        renderProgress()
+    }
+
+    private fun renderControls() {
+        val ready = dex.rootReady && !dex.busy && !mode.saving
+        adapter.allowCompilation = ready
+        resume.isVisible = dex.remaining.isNotEmpty()
+        resume.isEnabled = ready
+        resume.text = getString(R.string.resume_compile, dex.remaining.size)
         refresh.isEnabled = !dex.busy && !mode.saving
         compileAll.isEnabled = ready && dex.apps.any { it.canCompile }
         compilePartialAndUncompiled.isEnabled = ready && dex.apps.any { it.canCompilePartialOrUncompiled }
+    }
+
+    private fun renderProgress() {
         stop.isVisible = (dex.progress?.total ?: 0) > 1
         if (!stop.isVisible) stop.isEnabled = true
         progress.isVisible = dex.busy
@@ -316,14 +375,16 @@ class MainActivity : AppCompatActivity() {
         val summary = dex.summary
         status.text = when {
             work != null -> getString(R.string.compiling_status, work.done + 1, work.total, work.label)
+            dex.issue == DexIssue.TIMED_OUT -> getString(R.string.compile_timeout)
+            dex.issue == DexIssue.START_FAILED -> getString(R.string.compile_start_failed)
             dex.busy -> getString(R.string.reading_apps)
             dex.issue == DexIssue.ROOT_REQUIRED -> getString(R.string.root_required)
             dex.issue == DexIssue.READ_FAILED -> getString(R.string.art_read_failed)
             summary != null && summary.cancelled ->
-                getString(R.string.compile_stopped, summary.compiled, summary.unchanged, summary.failed)
-            summary != null -> getString(R.string.compile_finished, summary.compiled, summary.unchanged, summary.failed)
-            visible.isEmpty() -> getString(R.string.no_apps)
-            else -> resources.getQuantityString(R.plurals.visible_apps, visible.size, visible.size)
+                getString(R.string.compile_stopped, summary.compiled, summary.unchanged, summary.failed, summary.verified)
+            summary != null -> getString(R.string.compile_finished, summary.compiled, summary.unchanged, summary.failed, summary.verified)
+            visibleCount == 0 -> getString(R.string.no_apps)
+            else -> resources.getQuantityString(R.plurals.visible_apps, visibleCount, visibleCount)
         }
     }
 }
@@ -338,15 +399,20 @@ private val DexStatus.displayLabel: Int
         DexStatus.UNKNOWN -> R.string.dex_unknown
     }
 
-internal data class AppRow(val app: InstalledApp, val allowCompilation: Boolean)
-
 internal class InstalledAppAdapter(private val compile: (String) -> Unit) :
-    ListAdapter<AppRow, InstalledAppAdapter.Holder>(object : DiffUtil.ItemCallback<AppRow>() {
-        override fun areItemsTheSame(oldItem: AppRow, newItem: AppRow): Boolean =
-            oldItem.app.packageName == newItem.app.packageName
+    ListAdapter<InstalledApp, InstalledAppAdapter.Holder>(object : DiffUtil.ItemCallback<InstalledApp>() {
+        override fun areItemsTheSame(oldItem: InstalledApp, newItem: InstalledApp): Boolean =
+            oldItem.packageName == newItem.packageName
 
-        override fun areContentsTheSame(oldItem: AppRow, newItem: AppRow): Boolean = oldItem == newItem
+        override fun areContentsTheSame(oldItem: InstalledApp, newItem: InstalledApp): Boolean = oldItem == newItem
     }) {
+
+    var allowCompilation = false
+        set(value) {
+            if (field == value) return
+            field = value
+            notifyItemRangeChanged(0, itemCount, Unit)
+        }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder =
         Holder(LayoutInflater.from(parent.context).inflate(R.layout.installed_app_row, parent, false))
@@ -360,11 +426,11 @@ internal class InstalledAppAdapter(private val compile: (String) -> Unit) :
         private val restriction: TextView = view.findViewById(R.id.app_dex_restriction)
         private val action: MaterialButton = view.findViewById(R.id.compile_one)
 
-        fun bind(row: AppRow) {
-            label.text = row.app.label
-            name.text = row.app.packageName
-            status.setText(row.app.status.displayLabel)
-            val reason = when (row.app.restriction) {
+        fun bind(row: InstalledApp) {
+            label.text = row.label
+            name.text = row.packageName
+            status.setText(row.status.displayLabel)
+            val reason = when (row.restriction) {
                 DexRestriction.DEBUGGABLE -> R.string.dex_restriction_debuggable
                 DexRestriction.VM_SAFE_MODE -> R.string.dex_restriction_safe_mode
                 DexRestriction.EMBEDDED_DEX -> R.string.dex_restriction_embedded_dex
@@ -372,12 +438,12 @@ internal class InstalledAppAdapter(private val compile: (String) -> Unit) :
             }
             restriction.isVisible = reason != null
             reason?.let(restriction::setText)
-            action.isVisible = row.app.canCompile
-            action.isEnabled = row.allowCompilation
-            action.contentDescription = action.context.getString(R.string.compile_named, row.app.label)
+            action.isVisible = row.canCompile
+            action.isEnabled = allowCompilation && row.canCompile
+            action.contentDescription = action.context.getString(R.string.compile_named, row.label)
             action.setOnClickListener {
                 val item = currentList.getOrNull(bindingAdapterPosition)
-                if (item?.allowCompilation == true) compile(item.app.packageName)
+                if (allowCompilation && item?.canCompile == true) compile(item.packageName)
             }
         }
     }

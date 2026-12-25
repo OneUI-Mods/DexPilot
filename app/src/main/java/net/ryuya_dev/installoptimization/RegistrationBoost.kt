@@ -19,14 +19,16 @@ internal data class CpuTimes(val total: Long, val idle: Long) {
     fun isBelow(previous: CpuTimes, maximumBusyPercent: Int): Boolean {
         val delta = total - previous.total
         val idleDelta = idle - previous.idle
-        // The kernel exports quantized counters. One tick is too little evidence of headroom.
+        // カーネルのカウンタは離散値なので、1 ティックでは余裕を判定できない。
         return delta >= 2 && idleDelta in 0..delta && (delta - idleDelta) * 100 <= delta * maximumBusyPercent
     }
 }
 
 internal data class RegistrationLoad(val timestamp: Long, val times: Map<Int, CpuTimes>) {
+    fun isUsableAt(now: Long): Boolean = now - timestamp in 20..1_000
+
     fun permits(previous: RegistrationLoad, addedCores: Set<Int>): Boolean {
-        if (timestamp - previous.timestamp !in 20..1000 || addedCores.isEmpty()) return false
+        if (!previous.isUsableAt(timestamp) || addedCores.isEmpty()) return false
         fun idle(cpu: Int, maximum: Int): Boolean {
             val start = previous.times[cpu] ?: return false
             return times[cpu]?.isBelow(start, maximum) == true
@@ -91,6 +93,7 @@ internal class RegistrationBoost {
     }
 
     private fun widenWhenIdle(before: RegistrationLoad): Closeable? {
+        if (!before.isUsableAt(SystemClock.elapsedRealtime())) return skipped("expired CPU sample")
         val tid = Process.myTid()
         val task = File("/proc/self/task/$tid")
         val current = cpuset(task)

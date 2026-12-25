@@ -28,6 +28,7 @@ stage="$(mktemp -d)"
 trap 'rm -f "$stage/aligned.apk"; rmdir "$stage"' EXIT
 "$tools/zipalign" -P 16 -f 4 "$config/app-release-unsigned.apk" "$stage/aligned.apk"
 "$tools/apksigner" sign --ks .signing/release.keystore --ks-key-alias install-optimization-release \
+    --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
     --ks-pass file:.signing/password --debuggable-apk-permitted false \
     --out "dist/$name" "$stage/aligned.apk"
 "$tools/zipalign" -c -P 16 4 "dist/$name"

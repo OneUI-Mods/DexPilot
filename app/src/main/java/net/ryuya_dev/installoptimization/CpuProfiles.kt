@@ -27,6 +27,8 @@ internal data class CpuLimit(val threads: String, val cpus: String) {
         (cpus.isEmpty() || CpuProfiles.cpuIds(cpus).isNotEmpty())
 }
 
+internal enum class CpuRestoreResult { RESTORED, ALREADY_APPLIED, TEMPORARILY_UNAVAILABLE, EXTERNAL_CHANGE }
+
 internal data class CpuRoute(
     val boot: String,
     val before: Map<CpuWorkload, CpuLimit>,
@@ -37,13 +39,18 @@ internal data class CpuRoute(
         online: List<Int>,
         read: (String) -> String,
         write: (String, String) -> Unit,
-    ): Boolean {
-        if (currentBoot == boot || !CpuProfiles.isBootId(currentBoot) || online.isEmpty()) return false
-        if (applied.values.any { !it.isValid() || CpuProfiles.cpuIds(it.cpus).any { id -> id !in online } }) return false
+    ): CpuRestoreResult {
+        if (!CpuProfiles.isBootId(currentBoot)) return CpuRestoreResult.TEMPORARILY_UNAVAILABLE
+        if (applied.values.any { !it.isValid() }) return CpuRestoreResult.EXTERNAL_CHANGE
         val original = properties(before)
         val target = properties(applied)
         val changed = target.keys.filter { original.getValue(it) != target.getValue(it) }
-        if (changed.isEmpty() || original.any { (name, value) -> read(name) != value }) return false
+        val currentValues = target.keys.associateWith(read)
+        if (currentValues == target) return CpuRestoreResult.ALREADY_APPLIED
+        if (currentBoot == boot || currentValues != original) return CpuRestoreResult.EXTERNAL_CHANGE
+        if (online.isEmpty() || applied.values.any { limit -> CpuProfiles.cpuIds(limit.cpus).any { it !in online } }) {
+            return CpuRestoreResult.TEMPORARILY_UNAVAILABLE
+        }
         val written = mutableListOf<String>()
         try {
             changed.forEach { name ->
@@ -56,7 +63,7 @@ internal data class CpuRoute(
                 }
             }
             check(target.all { (name, value) -> read(name) == value })
-            return true
+            return CpuRestoreResult.RESTORED
         } catch (failure: Exception) {
             written.asReversed().forEach { name ->
                 runCatching {
@@ -155,7 +162,11 @@ internal class CpuProfiles(context: Context) {
         requireRoot()
         val live = read()
         val saved = load(live) ?: return CpuSelection(live.online.size)
-        val selection = CpuSelection(live.online.size, saved.limits.mapValues { it.value.coerceIn(0, live.online.size) })
+        val selection = CpuSelection(live.online.size, saved.limits.mapValues { it.value.coerceIn(0, 128) })
+        // 一時的なオフライン状態で保存済みの上限を縮小しない。
+        if (saved.limits.values.any { it > live.online.size } ||
+            saved.applied.values.any { limit -> cpuIds(limit.cpus).any { it !in live.online } }
+        ) return selection
         if (!enabled) return selection
         return apply(live, saved, selection.limits, publish)
     }
@@ -202,7 +213,7 @@ internal class CpuProfiles(context: Context) {
         try {
             if (changed) {
                 runCatching { write(live.values, target) }.onSuccess { wrote = true }.onFailure { failure ->
-                    // The system server can finish restoring the same profile while the app reconnects.
+                    // アプリの再接続中に system_server が同じ設定の復元を終えることがある。
                     if (read().values != target) throw failure
                 }
             }

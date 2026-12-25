@@ -1,5 +1,6 @@
 package net.ryuya_dev.installoptimization
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,11 +8,15 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 
-/** Keeps a user-started ART compilation alive and reports completed packages. */
+/** 手動コンパイルの進捗を通知し、起動に成功したサービスだけが処理を開始する。 */
 internal class CompileNotificationService : Service() {
+    private val controller get() = (application as InstallOptimizationApplication).dexopt
+    private var active: CompileRun? = null
     private var total = 1
     private var done = 0
     private var label = ""
@@ -23,38 +28,90 @@ internal class CompileNotificationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             START -> {
-                total = intent.getIntExtra(TOTAL, 1).coerceAtLeast(1)
-                batch = intent.getBooleanExtra(BATCH, false)
+                val request = controller.pendingRun
+                if (request == null || request.timedOut) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                total = request.targets.size
+                batch = request.batch
                 done = 0
-                label = intent.getStringExtra(LABEL).orEmpty()
+                label = request.targets.first().label
                 stopping = false
-                channel()
-                startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            }
-            UPDATE -> {
-                total = intent.getIntExtra(TOTAL, total).coerceAtLeast(1)
-                done = intent.getIntExtra(DONE, done).coerceIn(0, total)
-                label = intent.getStringExtra(LABEL).orEmpty()
-                runCatching { manager.notify(ID, notification()) }
+                runCatching {
+                    channel()
+                    startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                    active = request
+                    runCatching { manager.cancel(RESULT_ID) }.onFailure { Log.w(TAG, "古い通知を消去できません", it) }
+                    controller.started(request, this)
+                }.onFailure {
+                    Log.w(TAG, "コンパイル用のサービスを開始できません", it)
+                    active = null
+                    stopNow(startId)
+                    controller.startFailed(request)
+                }
             }
             STOP -> {
-                stopping = true
-                (application as InstallOptimizationApplication).dexopt.stopAfterCurrent()
-                runCatching { manager.notify(ID, notification()) }
+                if (active == null) stopSelf(startId) else {
+                    stopping = true
+                    controller.stopAfterCurrent()
+                    runCatching { postNotification(ID, notification()) }.onFailure { Log.w(TAG, "停止通知を更新できません", it) }
+                }
             }
-            FINISH -> {
-                val summary = CompileSummary(
-                    intent.getIntExtra(COMPILED, 0),
-                    intent.getIntExtra(UNCHANGED, 0),
-                    intent.getIntExtra(FAILED, 0),
-                    intent.getBooleanExtra(CANCELLED, false),
-                )
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                runCatching { manager.notify(ID, completion(summary)) }
-                stopSelf(startId)
-            }
+            else -> stopSelf(startId)
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        val request = active
+        active = null
+        val remaining = try {
+            request?.timeout().orEmpty()
+        } finally {
+            stopNow(startId)
+        }
+        if (request == null) return
+        controller.timedOut(request, remaining)
+        runCatching {
+            postNotification(RESULT_ID, Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_compile)
+                .setContentTitle(getString(R.string.compile_timeout))
+                .setContentText(if (remaining.isEmpty()) null else getString(R.string.compile_remaining, remaining.size))
+                .setContentIntent(openApp())
+                .setAutoCancel(true)
+                .build())
+        }.onFailure { Log.w(TAG, "時間切れの通知を表示できません", it) }
+    }
+
+    private fun postNotification(id: Int, notification: Notification) {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            manager.notify(id, notification)
+        }
+    }
+
+    private fun stopNow(startId: Int) {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+            .onFailure { Log.w(TAG, "フォアグラウンド状態の解除に失敗しました", it) }
+        runCatching { stopSelf(startId) }.onFailure { stopServiceFallback(this) }
+    }
+
+    fun update(request: CompileRun, progress: CompileProgress) {
+        if (active !== request || request.timedOut) return
+        done = progress.done
+        label = progress.label
+        postNotification(ID, notification())
+    }
+
+    fun finish(request: CompileRun, summary: CompileSummary) {
+        if (active !== request || request.timedOut) return
+        active = null
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            postNotification(RESULT_ID, completion(summary))
+        } finally {
+            stopSelf()
+        }
     }
 
     private val manager get() = getSystemService(NotificationManager::class.java)
@@ -70,7 +127,7 @@ internal class CompileNotificationService : Service() {
     }
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(
-        this, 0, Intent(this, MainActivity::class.java),
+        this, ID, Intent(this, MainActivity::class.java).putExtra(SHOW_APPS, true),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
@@ -106,11 +163,12 @@ internal class CompileNotificationService : Service() {
                 else getString(R.string.notification_compile_failed_single)
             batch -> getString(R.string.notification_compile_done_batch)
             summary.compiled > 0 -> getString(R.string.notification_compile_done_single)
+            summary.verified > 0 -> getString(R.string.notification_compile_verified_single)
             else -> getString(R.string.notification_compile_unchanged_single)
         }
         val body = if (batch) getString(
             if (summary.cancelled) R.string.compile_stopped else R.string.compile_finished,
-            summary.compiled, summary.unchanged, summary.failed,
+            summary.compiled, summary.unchanged, summary.failed, summary.verified,
         ) else label
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_compile)
@@ -126,35 +184,33 @@ internal class CompileNotificationService : Service() {
         private const val CHANNEL = "manual_compile"
         private const val ID = 3201
         private const val START = "net.ryuya_dev.installoptimization.COMPILE_START"
-        private const val UPDATE = "net.ryuya_dev.installoptimization.COMPILE_UPDATE"
         private const val STOP = "net.ryuya_dev.installoptimization.COMPILE_STOP"
-        private const val FINISH = "net.ryuya_dev.installoptimization.COMPILE_FINISH"
-        private const val TOTAL = "total"
-        private const val DONE = "done"
-        private const val LABEL = "label"
-        private const val BATCH = "batch"
-        private const val COMPILED = "compiled"
-        private const val UNCHANGED = "unchanged"
-        private const val FAILED = "failed"
-        private const val CANCELLED = "cancelled"
+        private const val RESULT_ID = 3203
+        const val SHOW_APPS = "show_apps"
 
-        fun begin(context: Context, total: Int, label: String, batch: Boolean) {
+        fun begin(context: Context): Boolean = runCatching {
             context.startForegroundService(Intent(context, CompileNotificationService::class.java)
-                .setAction(START).putExtra(TOTAL, total).putExtra(LABEL, label)
-                .putExtra(BATCH, batch))
+                .setAction(START)) != null
+        }.onFailure { Log.w(TAG, "サービス起動要求に失敗しました", it) }.getOrDefault(false)
+
+        fun reportStartFailure(context: Context) {
+            runCatching {
+                if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED) return
+                val manager = context.getSystemService(NotificationManager::class.java)
+                manager.createNotificationChannel(NotificationChannel(CHANNEL,
+                    context.getString(R.string.notification_channel_compile), NotificationManager.IMPORTANCE_LOW))
+                manager.notify(RESULT_ID, Notification.Builder(context, CHANNEL)
+                    .setSmallIcon(R.drawable.ic_stat_compile)
+                    .setContentTitle(context.getString(R.string.compile_start_failed))
+                    .setAutoCancel(true)
+                    .build())
+            }.onFailure { Log.w(TAG, "起動失敗の通知を表示できません", it) }
         }
 
-        fun update(context: Context, total: Int, done: Int, label: String) {
-            context.startService(Intent(context, CompileNotificationService::class.java)
-                .setAction(UPDATE).putExtra(TOTAL, total).putExtra(DONE, done)
-                .putExtra(LABEL, label))
-        }
-
-        fun finish(context: Context, summary: CompileSummary) {
-            context.startService(Intent(context, CompileNotificationService::class.java)
-                .setAction(FINISH).putExtra(COMPILED, summary.compiled)
-                .putExtra(UNCHANGED, summary.unchanged).putExtra(FAILED, summary.failed)
-                .putExtra(CANCELLED, summary.cancelled))
+        fun stopServiceFallback(context: Context) {
+            runCatching { context.stopService(Intent(context, CompileNotificationService::class.java)) }
+                .onFailure { Log.w(TAG, "サービスの停止に失敗しました", it) }
         }
     }
 }

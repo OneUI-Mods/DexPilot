@@ -1,4 +1,4 @@
-<!-- Monochrome status-bar icon for the manual compilation notification (box + bolt, matching the launcher). -->
+<!-- 手動コンパイル通知のステータスバー用単色アイコン。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
     <path android:fillColor="#FFFFFFFF"

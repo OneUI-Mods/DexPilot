@@ -61,6 +61,7 @@ class InstallOptimizationApplication : Application() {
         Thread(task, "DexPilotWarmupWorker").apply { isDaemon = true }
     }.apply { allowCoreThreadTimeOut(true) }
     private val startupDispatcher = StartupTaskDispatcher(worker, warmupWorker)
+    private var generation = 0L
     private var service: XposedService? = null
     private var preferences: SharedPreferences? = null
 
@@ -73,6 +74,8 @@ class InstallOptimizationApplication : Application() {
         XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
             override fun onServiceBind(bound: XposedService) {
                 main.post {
+                    generation = DexKitProvider.nextConnection()
+                    val connectedGeneration = generation
                     service = bound
                     preferences = null
                     mutableMode.value = ModeState(selection = mutableMode.value?.selection ?: InstallMode.STOCK)
@@ -106,7 +109,7 @@ class InstallOptimizationApplication : Application() {
                                 )
                             }
                             main.post {
-                                if (service !== bound) return@post
+                                if (generation != connectedGeneration || service !== bound) return@post
                                 loaded.onSuccess { (settings, state) ->
                                     preferences = settings
                                     mutableMode.value = state
@@ -116,10 +119,12 @@ class InstallOptimizationApplication : Application() {
                             }
                         },
                         warmupTask = {
-                            DexKitProvider.remoteCache = runCatching {
+                            val cache = runCatching {
                                 bound.getRemotePreferences(DexFeatureCache.REMOTE_GROUP)
                             }.getOrNull()
-                            DexKitProvider.warmupAll(this@InstallOptimizationApplication)
+                            if (DexKitProvider.attachRemote(connectedGeneration, cache)) {
+                                DexKitProvider.warmupAll(this@InstallOptimizationApplication, connectedGeneration)
+                            }
                         },
                     )
                 }
@@ -128,6 +133,7 @@ class InstallOptimizationApplication : Application() {
             override fun onServiceDied(dead: XposedService) {
                 main.post {
                     if (service !== dead) return@post
+                    generation = DexKitProvider.nextConnection()
                     service = null
                     preferences = null
                     mutableMode.value = ModeState(selection = mutableMode.value?.selection ?: InstallMode.STOCK)
@@ -136,9 +142,28 @@ class InstallOptimizationApplication : Application() {
         })
     }
 
+    /** 画面復帰時と Provider が保護状態を保存した時に最新の報告を読み直す。 */
+    internal fun refreshCrashGuard() {
+        main.post {
+            val connectedGeneration = generation
+            val epoch = mutableMode.value?.crashGuardResetEpoch ?: return@post
+            worker.execute {
+                val status = runCatching { SystemServerCrashGuard.readReportedStatus(this, epoch) }
+                    .getOrDefault(SystemServerCrashGuard.ReportedStatus.UNKNOWN)
+                main.post publish@{
+                    val current = mutableMode.value ?: return@publish
+                    if (generation == connectedGeneration && current.crashGuardResetEpoch == epoch &&
+                        current.crashGuardStatus != status
+                    ) mutableMode.value = current.copy(crashGuardStatus = status)
+                }
+            }
+        }
+    }
+
     /** RemotePreferences の resetEpoch を同期 commit() で更新し、CrashGuard を手動リセットする。 */
     internal fun resetCrashGuard() {
         val settings = preferences ?: return
+        val connectedGeneration = generation
         val previous = mutableMode.value ?: return
         if (previous.saving || previous.crashGuardResetting) return
         mutableMode.value = previous.copy(crashGuardResetting = true, crashGuardResetError = false)
@@ -150,16 +175,17 @@ class InstallOptimizationApplication : Application() {
                 settings.edit().putLong(SystemServerCrashGuard.KEY_RESET_EPOCH, nextEpoch).commit()
             }.getOrDefault(false)
             main.post {
-                if (preferences !== settings) return@post
+                if (generation != connectedGeneration || preferences !== settings) return@post
+                val current = mutableMode.value ?: return@post
                 mutableMode.value = if (committed) {
-                    previous.copy(
+                    current.copy(
                         crashGuardResetEpoch = nextEpoch,
                         crashGuardStatus = SystemServerCrashGuard.ReportedStatus.RESET_PENDING,
                         crashGuardResetting = false,
                         crashGuardResetError = false,
                     )
                 } else {
-                    previous.copy(
+                    current.copy(
                         crashGuardResetting = false,
                         crashGuardResetError = true,
                     )
@@ -170,9 +196,10 @@ class InstallOptimizationApplication : Application() {
 
     internal fun selectCpuCores(workload: CpuWorkload, cores: Int) {
         val settings = preferences ?: return
+        val connectedGeneration = generation
         val bound = service ?: return
         val previous = mutableMode.value ?: return
-        if (previous.saving || previous.cpu.count(workload) == cores || dexopt.state.value?.busy == true) return
+        if (previous.saving || previous.crashGuardResetting || previous.cpu.count(workload) == cores || dexopt.state.value?.busy == true) return
         mutableMode.value = previous.copy(saving = true, error = false, cpuIssue = null)
         worker.execute {
             val applied = runCatching {
@@ -182,9 +209,11 @@ class InstallOptimizationApplication : Application() {
                 cpuProfiles.select(workload, cores) { route -> CpuRouting.publish(settings, route) }
             }
             main.post {
-                if (preferences !== settings) return@post
-                mutableMode.value = previous.copy(
-                    cpu = applied.getOrElse { previous.cpu },
+                if (generation != connectedGeneration || preferences !== settings) return@post
+                val current = mutableMode.value ?: return@post
+                mutableMode.value = current.copy(
+                    saving = false,
+                    cpu = applied.getOrElse { current.cpu },
                     error = false,
                     cpuIssue = applied.exceptionOrNull()?.cpuIssue(),
                 )
@@ -224,8 +253,9 @@ class InstallOptimizationApplication : Application() {
         edit: SharedPreferences.Editor.() -> Unit,
     ) {
         val settings = preferences ?: return
+        val connectedGeneration = generation
         val previous = mutableMode.value ?: return
-        if (previous.saving) return
+        if (previous.saving || previous.crashGuardResetting) return
         val next = previous.update()
         if (next == previous) return
         mutableMode.value = previous.copy(saving = true, error = false, cpuIssue = null)
@@ -234,8 +264,9 @@ class InstallOptimizationApplication : Application() {
                 settings.edit().apply(edit).commit()
             }.getOrDefault(false)
             main.post {
-                if (preferences !== settings) return@post
-                mutableMode.value = (if (saved) next else previous).copy(error = !saved, cpuIssue = null)
+                if (generation != connectedGeneration || preferences !== settings) return@post
+                val current = mutableMode.value ?: return@post
+                mutableMode.value = (if (saved) current.update() else current).copy(saving = false, error = !saved, cpuIssue = null)
             }
         }
     }

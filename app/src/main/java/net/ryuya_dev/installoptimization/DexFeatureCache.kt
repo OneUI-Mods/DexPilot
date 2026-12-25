@@ -40,6 +40,8 @@ internal object DexFeatureCache {
 
     internal data class CachedEntry(val ready: Boolean, val bindings: Map<String, String>)
 
+    @Volatile internal var work = GenerationWork()
+    private var disk: Properties? = null
     private val memory = ConcurrentHashMap<String, CachedEntry>()
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var remotePrefs: SharedPreferences? = null
@@ -69,9 +71,9 @@ internal object DexFeatureCache {
         }
 
     private fun backgroundExecutor(): Executor? {
-        backgroundExecutorOverride?.let { return it }
         return synchronized(executorLock) {
             if (isShutdown) return@synchronized null
+            backgroundExecutorOverride?.let { return@synchronized it }
             defaultBackgroundExecutor ?: createDefaultBackgroundExecutor().also { defaultBackgroundExecutor = it }
         }
     }
@@ -136,53 +138,75 @@ internal object DexFeatureCache {
      * バックグラウンド専用ワーカーでの非同期解決を予約して即座に null を返す。
      */
     fun resolve(feature: String, jarPath: String = SERVICES_JAR): Map<String, String>? {
-        val jar = File(jarPath).takeIf { it.isFile && it.canRead() } ?: return null
-        val key = buildKey(feature, jar)
-
-        memory[key]?.let { cached ->
-            return cached.bindings.takeIf { cached.ready }
-        }
-        readRemote(key)?.let { entry ->
-            memory[key] = entry
-            scheduleDiskWrite(key, entry)
-            return entry.bindings.takeIf { entry.ready }
-        }
-        readDisk(key)?.let { entry ->
-            memory[key] = entry
-            return entry.bindings.takeIf { entry.ready }
-        }
-        scheduleBackgroundResolve(feature, key)
-        return null
+        val batch = Batch()
+        val entry = batch.lookup(feature, jarPath)
+        batch.schedule()
+        return entry?.bindings?.takeIf { entry.ready }
     }
 
-    /** キャッシュミス時にバックグラウンド専用ワーカーで IPC 解決とディスク保存を実行する。 */
-    private fun scheduleBackgroundResolve(feature: String, key: String) {
-        val executor = backgroundExecutor() ?: return
-        if (!inFlight.add(key)) return
-        runCatching {
-            executor.execute {
-                try {
-                    val entry = providerInvoker(feature)
-                    if (entry != null) {
-                        memory[key] = entry
-                        writeDisk(key, entry)
-                    }
-                } catch (error: Throwable) {
-                    logWarn("DEXKIT_BG_RESOLVE_FAILED feature=$feature", error)
-                } finally {
-                    inFlight.remove(key)
-                }
+    /** 全機能の初回参照をまとめ、非同期解決後に一度だけ保存と再評価を行う。 */
+    fun prepare(
+        features: Map<String, String> = InstallDexResolvers.ALL_FEATURES.associateWith(InstallDexResolvers::jarPathFor),
+        onReady: (Set<String>) -> Unit,
+    ) {
+        val batch = Batch()
+        features.forEach { (feature, path) -> batch.lookup(feature, path) }
+        batch.schedule(onReady)
+    }
+
+    private class Batch {
+        private val missing = linkedMapOf<String, String>()
+        private val changes = linkedMapOf<String, CachedEntry>()
+
+        fun lookup(feature: String, jarPath: String): CachedEntry? {
+            val jar = File(jarPath).takeIf { it.isFile && it.canRead() } ?: return null
+            val key = buildKey(feature, jar)
+            memory[key]?.let { return it }
+            if (key in inFlight) return null
+            val remote = readRemote(key)
+            val stored = readDisk(key)
+            val entry = remote ?: stored
+            if (entry != null) {
+                memory[key] = entry
+                if (entry != stored) changes[key] = entry
+            } else if (inFlight.add(key)) missing[key] = feature
+            return entry
+        }
+
+        fun schedule(onReady: ((Set<String>) -> Unit)? = null) {
+            if (changes.isEmpty() && missing.isEmpty()) return
+            val executor = backgroundExecutor()
+            if (executor == null) {
+                inFlight.removeAll(missing.keys)
+                return
             }
-        }.onFailure { error ->
-            inFlight.remove(key)
-            logWarn("DEXKIT_BG_SCHEDULE_FAILED feature=$feature", error)
+            runCatching {
+                executor.execute {
+                    try {
+                        work.run {
+                            val ready = linkedSetOf<String>()
+                            for ((key, feature) in missing) {
+                                val entry = runCatching { providerInvoker(feature) }
+                                    .onFailure { logWarn("DEXKIT_BG_RESOLVE_FAILED feature=$feature", it) }
+                                    .getOrNull() ?: continue
+                                memory[key] = entry
+                                changes[key] = entry
+                                if (entry.ready) ready.add(feature)
+                            }
+                            if (changes.isNotEmpty()) writeDisk(changes)
+                            if (ready.isNotEmpty()) onReady?.invoke(ready)
+                        }
+                    } catch (error: Throwable) {
+                        logWarn("DEXKIT_BG_RESOLVE_FAILED", error)
+                    } finally {
+                        inFlight.removeAll(missing.keys)
+                    }
+                }
+            }.onFailure { error ->
+                inFlight.removeAll(missing.keys)
+                logWarn("DEXKIT_BG_SCHEDULE_FAILED", error)
+            }
         }
-    }
-
-    private fun scheduleDiskWrite(key: String, entry: CachedEntry) {
-        val executor = backgroundExecutor() ?: return
-        runCatching { executor.execute { writeDisk(key, entry) } }
-            .onFailure { error -> logWarn("DEXKIT_DISK_SCHEDULE_FAILED key=$key", error) }
     }
 
     /** system_server の CrashGuard 状態を非同期でアプリ側 Provider へ報告する。 */
@@ -190,8 +214,10 @@ internal object DexFeatureCache {
         val executor = backgroundExecutor() ?: return
         runCatching {
             executor.execute {
-                val bundle = SystemServerCrashGuard.toReportBundle(state)
-                callProviderRawWithTimeout(DexKitProvider.METHOD_REPORT_GUARD, null, bundle)
+                work.run {
+                    val bundle = SystemServerCrashGuard.toReportBundle(state)
+                    callProviderRawWithTimeout(DexKitProvider.METHOD_REPORT_GUARD, null, bundle)
+                }
             }
         }.onFailure { error -> logWarn("CRASH_GUARD_REPORT_SCHEDULE_FAILED", error) }
     }
@@ -201,9 +227,14 @@ internal object DexFeatureCache {
         decode(raw)
     }.getOrNull()
 
+    internal fun acceptsReply(versionCode: Int, schemaVersion: Int): Boolean =
+        versionCode == BuildConfig.VERSION_CODE && schemaVersion == SCHEMA_VERSION
+
     private fun callProviderWithTimeout(feature: String): CachedEntry? {
         val reply =
             callProviderRawWithTimeout(DexKitProvider.METHOD_RESOLVE, feature, null) ?: return null
+        if (!acceptsReply(reply.getInt(DexKitProvider.KEY_VERSION_CODE, -1),
+                reply.getInt(DexKitProvider.KEY_SCHEMA_VERSION, -1))) return null
         val hit = reply.getBoolean(DexKitProvider.KEY_HIT, false)
         if (!hit) {
             val definitive = reply.getBoolean(DexKitProvider.KEY_DEFINITIVE, false)
@@ -223,20 +254,23 @@ internal object DexFeatureCache {
         val future = try {
             executor.submit(
                 Callable<Bundle?> {
-                    val activityThread = Class.forName("android.app.ActivityThread")
-                    val current =
-                        activityThread.getDeclaredMethod("currentActivityThread").invoke(null)
-                            ?: return@Callable null
-                    val context =
-                        activityThread.getDeclaredMethod("getSystemContext").invoke(current) as? Context
-                            ?: return@Callable null
-                    val client =
-                        context.contentResolver.acquireUnstableContentProviderClient(DexKitProvider.URI)
-                            ?: return@Callable null
-                    try {
-                        client.call(method, arg, extras)
-                    } finally {
-                        runCatching { client.close() }
+                    // 待機側のタイムアウト後も Binder 呼び出しが戻るまで退役させない。
+                    work.run {
+                        val activityThread = Class.forName("android.app.ActivityThread")
+                        val current =
+                            activityThread.getDeclaredMethod("currentActivityThread").invoke(null)
+                                ?: return@run null
+                        val context =
+                            activityThread.getDeclaredMethod("getSystemContext").invoke(current) as? Context
+                                ?: return@run null
+                        val client =
+                            context.contentResolver.acquireUnstableContentProviderClient(DexKitProvider.URI)
+                                ?: return@run null
+                        try {
+                            client.call(method, arg, extras)
+                        } finally {
+                            runCatching { client.close() }.onFailure { logWarn("DEXKIT_IPC_CLOSE_FAILED", it) }
+                        }
                     }
                 },
             )
@@ -257,46 +291,49 @@ internal object DexFeatureCache {
         }
     }
 
-    @Synchronized
-    internal fun readDisk(key: String): CachedEntry? = runCatching {
+    private fun diskProperties(): Properties {
+        disk?.let { return it }
         val file = cacheFile
-        if (!file.isFile || !file.canRead()) return@runCatching null
-        val props = Properties()
-        FileInputStream(file).use { props.load(it) }
-        val raw = props.getProperty(key) ?: return@runCatching null
-        decode(raw)
-    }.onFailure { error ->
-        logWarn("DEXKIT_DISK_READ_FAILED path=${cacheFile.path}", error)
-    }.getOrNull()
+        val loaded = runCatching {
+            Properties().apply {
+                if (file.isFile && file.canRead()) FileInputStream(file).use { load(it) }
+            }
+        }.onFailure { logWarn("DEXKIT_DISK_READ_FAILED path=${file.path}", it) }
+            .getOrElse { Properties() }
+        disk = loaded
+        return loaded
+    }
 
     @Synchronized
-    internal fun writeDisk(key: String, entry: CachedEntry) {
+    internal fun readDisk(key: String): CachedEntry? = diskProperties().getProperty(key)?.let(::decode)
+
+    @Synchronized
+    private fun writeDisk(changes: Map<String, CachedEntry>) {
         val file = cacheFile
-        val temp = File("${file.path}.tmp")
         try {
-            file.parentFile?.let { parent -> if (!parent.exists()) parent.mkdirs() }
-            val props = Properties()
-            if (file.isFile && file.canRead()) {
-                runCatching { FileInputStream(file).use { props.load(it) } }
-                    .onFailure { error -> logWarn("DEXKIT_DISK_LOAD_EXISTING_FAILED path=${file.path}", error) }
-            }
-            val prefix = key.substringBefore('|') + "|"
-            props.stringPropertyNames().filter { it != key && it.startsWith(prefix) }.forEach {
-                props.remove(it)
-            }
-            if (props.size >= MAX_STORED_ENTRIES) props.clear()
-            props.setProperty(key, encode(entry.ready, entry.bindings))
-            FileOutputStream(temp).use { out ->
-                props.store(out, "InstallOptimization DexKit Cache")
-                out.flush()
-                out.fd.sync()
-            }
-            if (!temp.renameTo(file)) {
-                temp.delete()
-                logWarn("DEXKIT_DISK_RENAME_FAILED path=${file.path}", null)
+            val previous = diskProperties()
+            val props = Properties().apply { putAll(previous) }
+            val features = changes.keys.mapTo(hashSetOf()) { it.substringBefore('|') }
+            props.stringPropertyNames().filter { it.substringBefore('|') in features }.forEach(props::remove)
+            if (props.size + changes.size > MAX_STORED_ENTRIES) props.clear()
+            changes.forEach { (key, entry) -> props.setProperty(key, encode(entry.ready, entry.bindings)) }
+            if (previous == props) return
+            val parent = checkNotNull(file.absoluteFile.parentFile)
+            if (!parent.exists()) parent.mkdirs()
+            val temp = File.createTempFile("${file.name}.", ".tmp", parent)
+            try {
+                FileOutputStream(temp).use { out ->
+                    props.store(out, "インストール最適化の DexKit キャッシュ")
+                    out.flush()
+                    out.fd.sync()
+                }
+                check(temp.renameTo(file))
+                disk = props
+                logDebug("DEXKIT_DISK_SAVED count=${changes.size}")
+            } finally {
+                if (temp.exists()) temp.delete()
             }
         } catch (error: Throwable) {
-            runCatching { if (temp.exists()) temp.delete() }
             logWarn("DEXKIT_DISK_WRITE_FAILED path=${file.path}", error)
         }
     }
@@ -322,7 +359,9 @@ internal object DexFeatureCache {
     /** ユニットテスト用に内部状態を初期化する。 */
     internal fun resetForTest() {
         releaseExecutors(shutdown = false)
+        work = GenerationWork()
         memory.clear()
+        disk = null
         cacheFile = File(CACHE_FILE)
         fingerprintProvider = { currentFingerprint() }
         logWarn = { message, error ->

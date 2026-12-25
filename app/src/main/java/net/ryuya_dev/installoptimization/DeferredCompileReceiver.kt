@@ -9,17 +9,23 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.util.Log
 
-/** Displays an indeterminate progress bar while system_server compiles an installed app. */
+/** system_server による自動コンパイル中に進捗通知を表示する。 */
 class DeferredCompileReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
         val packageName = intent.getStringExtra(PACKAGE) ?: return
         if (!PACKAGE_NAME.matches(packageName)) return
+        runCatching {
+            update(context, packageName, intent.getBooleanExtra(ACTIVE, false))
+        }.onFailure { Log.w(TAG, "自動コンパイルの通知を更新できません", it) }
+    }
+
+    private fun update(context: Context, packageName: String, active: Boolean) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        val id = packageName.hashCode() and Int.MAX_VALUE
-        if (!intent.getBooleanExtra(ACTIVE, false)) {
-            manager.cancel(id)
+        if (!active) {
+            manager.cancel(packageName, AUTO_NOTIFICATION_ID)
             return
         }
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
@@ -43,13 +49,14 @@ class DeferredCompileReceiver : BroadcastReceiver() {
             .setOnlyAlertOnce(true)
             .setOngoing(true)
             .build()
-        runCatching { manager.notify(id, notification) }
+        manager.notify(packageName, AUTO_NOTIFICATION_ID, notification)
     }
 
     companion object {
         const val ACTION = "net.ryuya_dev.installoptimization.DEFERRED_COMPILE"
         const val PACKAGE = "package"
         const val ACTIVE = "active"
+        private const val AUTO_NOTIFICATION_ID = 3202
         private const val CHANNEL = "auto_compile"
         private val PACKAGE_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")
     }

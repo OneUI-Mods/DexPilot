@@ -26,6 +26,7 @@ import java.lang.reflect.Field
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -34,32 +35,49 @@ internal class HotReloadCoordinator(
     private val hostLoaderProvider: () -> ClassLoader?,
     private val allowDeferredReload: () -> Boolean,
     private val cancelDeferredReloadFreeze: () -> Unit,
+    private val work: GenerationWork = GenerationWork(),
 ) {
+    private class ReloadBusy : RuntimeException()
+
     fun prepareHotReload(saveLoader: (ClassLoader) -> Unit): Boolean {
         val loader = hostLoaderProvider() ?: return false
-        if (!allowDeferredReload()) return false
+        if (work.busy) return false
+        var frozen = false
         var retired = false
         try {
-            retired = reloadGate.tryRetire { saveLoader(loader) }
+            retired = reloadGate.tryRetire {
+                // 書き込みロック内で判定し、保存までに別のインストールが始まる隙をなくす。
+                if (!allowDeferredReload()) throw ReloadBusy()
+                frozen = true
+                saveLoader(loader)
+            }
             return retired
+        } catch (_: ReloadBusy) {
+            return false
         } finally {
-            // フック実行中の拒否と、引き継ぎ情報の保存失敗のどちらでも受付を再開する。
-            if (!retired) cancelDeferredReloadFreeze()
+            if (frozen && !retired) cancelDeferredReloadFreeze()
         }
     }
 }
 
 class HookEntry : XposedModule() {
+    private val reloadGate = HotReloadGate { error -> Log.w(TAG, "HOT_RELOAD_RETIRE_CLEANUP_FAILED", error) }
+    private val work = GenerationWork(reloadGate)
+    private val registrationLock = Any()
+    private val committing = ThreadLocal<Boolean>()
+    private val registered = mutableSetOf<String>()
+    private var savedExclusions = byteArrayOf()
     private val crashGuard = SystemServerCrashGuard(
+        work = work,
         onStateReported = { state -> DexFeatureCache.reportCrashGuardAsync(state) },
     )
     @Volatile private var hostLoader: ClassLoader? = null
     @Volatile private var preferences: SharedPreferences? = null
     @Volatile private var deferred: DeferredDexopt? = null
-    private val reloadGate = HotReloadGate { error -> Log.w(TAG, "HOT_RELOAD_RETIRE_CLEANUP_FAILED", error) }
     private val pendingOldHooks = PendingOldHooks { error -> Log.w(TAG, "OLD_HOOK_UNHOOK_FAILED", error) }
     private val reloadCoordinator = HotReloadCoordinator(
         reloadGate = reloadGate,
+        work = work,
         hostLoaderProvider = { hostLoader },
         allowDeferredReload = { deferred?.allowReload() != false },
         cancelDeferredReloadFreeze = { deferred?.cancelReloadFreeze() },
@@ -79,12 +97,19 @@ class HookEntry : XposedModule() {
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean =
-        reloadCoordinator.prepareHotReload(param::setSavedInstanceState)
+        reloadCoordinator.prepareHotReload { loader ->
+            val exclusions = deferred?.savedExclusions() ?: savedExclusions
+            param.setSavedInstanceState(if (exclusions.isEmpty()) loader else arrayOf(loader, exclusions))
+        }
 
     override fun onHotReloaded(param: HotReloadedParam) {
         if (!ProcessGuards.isEligibleSystemProcess(param.processName, param.isSystemServer)) return
         pendingOldHooks.track(param.oldHookHandles)
-        val loader = param.savedInstanceState as? ClassLoader
+        // 旧版が保存したクラスローダー単体も受け付ける。
+        val state = param.savedInstanceState
+        val values = state as? Array<*>
+        val loader = (state as? ClassLoader) ?: (values?.getOrNull(0) as? ClassLoader)
+        savedExclusions = values?.getOrNull(1) as? ByteArray ?: byteArrayOf()
         if (loader == null) {
             pendingOldHooks.unhookAll()
             return
@@ -125,79 +150,110 @@ class HookEntry : XposedModule() {
     private fun register(loader: ClassLoader, isHotReload: Boolean): RegisterOutcome {
         // メーカー名によるハードコード縛りは行わず、SDK と services.jar / service-art.jar の契約一致で判定する
         if (Build.VERSION.SDK_INT < 37) return RegisterOutcome.FAILED
-        val currentSettings = settings()
-        val resetEpoch = SystemServerCrashGuard.readResetEpoch(currentSettings)
-        val attempt = crashGuard.beginAttempt(resetEpoch = resetEpoch, isHotReload = isHotReload)
-        if (!attempt.allowed) {
-            Log.w(TAG, "CRASH_GUARD_SUPPRESSED all hooks skipped failures=${attempt.state.failures}")
-            return RegisterOutcome.SUPPRESSED
-        }
         reloadGate.track()
-        // 登録中のワーカーがまだ解放対象に含まれない間も、次の世代への交代を防ぐ。
         return reloadGate.runOrBypass({ RegisterOutcome.FAILED }) {
-            registerHooks(loader, currentSettings)
+            synchronized(registrationLock) {
+                DexFeatureCache.work = work
+                val resetEpoch = SystemServerCrashGuard.readResetEpoch(settings())
+                val attempt = crashGuard.beginAttempt(resetEpoch, isHotReload)
+                if (!attempt.allowed) {
+                    Log.w(TAG, "CRASH_GUARD_SUPPRESSED all hooks skipped failures=${attempt.state.failures}")
+                    return@synchronized RegisterOutcome.SUPPRESSED
+                }
+                DexFeatureCache.configureRemote(
+                    runCatching { getRemotePreferences(DexFeatureCache.REMOTE_GROUP) }.getOrNull(),
+                )
+                DexFeatureCache.prepare { resolved ->
+                    // 初回登録と直列化し、成功済みのフックは再登録しない。
+                    synchronized(registrationLock) retry@{
+                        if (hostLoader !== loader || reloadGate.isRetired) return@retry
+                        if (InstallDexResolvers.FEATURE_INSTALL_DEXOPT !in registered) {
+                            if (InstallDexResolvers.FEATURE_INSTALL_DEXOPT !in resolved ||
+                                !crashGuard.beginAttempt(resetEpoch, isHotReload = true).allowed
+                            ) return@retry
+                        }
+                        registerHooks(loader)
+                    }
+                }
+                registerHooks(loader)
+            }
         }
     }
 
-    private fun registerHooks(loader: ClassLoader, currentSettings: SharedPreferences?): RegisterOutcome {
+    private fun registerHooks(loader: ClassLoader): RegisterOutcome {
         val transaction = newHookTransaction()
-        var coreResolved = false
+        val installCore = InstallDexResolvers.FEATURE_INSTALL_DEXOPT !in registered
+        var coreResolved = !installCore
         return runCatching {
-            DexFeatureCache.configureRemote(
-                runCatching { getRemotePreferences(DexFeatureCache.REMOTE_GROUP) }.getOrNull(),
-            )
-            val dexopt = InstallDexoptAccess.resolve(loader)
+            val dexopt = if (installCore) InstallDexoptAccess.resolve(loader) else null
             coreResolved = true
-            val deoptClasses = LinkedHashSet<Class<*>>()
-            val deferredInstall = registerDeferred(loader, transaction, deoptClasses)
-            val backgroundAvailable = registerBackground(loader, transaction, deoptClasses)
-            val registrationAvailable = registerRegistration(loader, transaction, deoptClasses)
-            val thermalStandbyAvailable = registerThermalStandby(loader, transaction, deoptClasses)
-            val committing = ThreadLocal<Boolean>()
-            val settingsCoalescingAvailable = registerSettingsCoalescing(loader, committing, transaction, deoptClasses)
-            val intentCopyAvailable = settingsCoalescingAvailable &&
+            val deoptClasses = linkedSetOf<Class<*>>()
+            val added = mutableSetOf<String>()
+            fun install(feature: String, register: () -> Boolean): Boolean {
+                if (feature in registered) return true
+                return register().also { if (it) added.add(feature) }
+            }
+            val queue = deferred ?: registerDeferred(loader, transaction, deoptClasses)
+            install(InstallDexResolvers.FEATURE_ART_MANAGER) {
+                registerBackground(loader, transaction, deoptClasses)
+            }
+            install(InstallDexResolvers.FEATURE_REGISTRATION_BOOST) {
+                registerRegistration(loader, transaction, deoptClasses)
+            }
+            install(InstallDexResolvers.FEATURE_THERMAL_STANDBY) {
+                registerThermalStandby(loader, transaction, deoptClasses)
+            }
+            val coalescing = install(InstallDexResolvers.FEATURE_INSTALL_SETTINGS_WRITE) {
+                registerSettingsCoalescing(loader, committing, transaction, deoptClasses)
+            }
+            if (coalescing) install(InstallDexResolvers.FEATURE_INTENT_RESOLVER_COPY) {
                 registerIntentCopy(loader, committing, transaction, deoptClasses)
-            val listGidsAvailable = registerPackageListGids(loader, transaction, deoptClasses)
-            transaction.addHook(
-                hook(dexopt.target).setId("install-dexopt-mode")
-                    .setExceptionMode(ExceptionMode.PROTECTIVE)
-                    .intercept { chain ->
-                        reloadGate.invoke(chain) {
-                            val stock = chain.proceed()
-                            val settings = settings()
-                            val mode = InstallMode.read(settings)
-                            if (settings != null) dexopt.restoreCpuAfterBoot(settings)
-                            val priority = settings?.let(dexopt::installPriority)
-                            if (mode == InstallMode.STOCK && priority == null) stock else {
-                                dexopt.adjust(chain.getArg(0), stock, mode, priority, deferredInstall)
+            }
+            install(InstallDexResolvers.FEATURE_PACKAGE_LIST_GIDS) {
+                registerPackageListGids(loader, transaction, deoptClasses)
+            }
+            if (dexopt != null) {
+                transaction.addHook(
+                    hook(dexopt.target).setId("install-dexopt-mode")
+                        .setExceptionMode(ExceptionMode.PROTECTIVE)
+                        .intercept { chain ->
+                            reloadGate.invoke(chain) {
+                                val stock = chain.proceed()
+                                val settings = settings()
+                                val mode = InstallMode.read(settings)
+                                if (settings != null) dexopt.restoreCpuAfterBoot(settings, work)
+                                val priority = settings?.let(dexopt::installPriority)
+                                if (mode == InstallMode.STOCK && priority == null) stock else {
+                                    dexopt.adjust(chain.getArg(0), stock, mode, priority, deferred)
+                                }
                             }
-                        }
-                    },
-            )
-            deoptClasses += dexopt.target.declaringClass
-            // system_server 内では登録済みの対象をリフレクションだけでまとめて最適化解除する。
-            runCatching {
+                        },
+                )
+                deoptClasses += dexopt.target.declaringClass
+                added.add(InstallDexResolvers.FEATURE_INSTALL_DEXOPT)
+            }
+            if (deoptClasses.isNotEmpty()) runCatching {
                 InlineDeoptimizer.deoptimizeClasses(
                     this,
                     *deoptClasses.toTypedArray(),
                     onError = { member, error -> Log.w(TAG, "最適化解除に失敗しました: $member", error) },
                 )
             }.onFailure { Log.w(TAG, "フック対象クラスの最適化解除に失敗しました", it) }
+            if (dexopt != null) transaction.addCleanup { dexopt.cancelCpuRestore() }
             transaction.commit()
-            deferred = deferredInstall
-            currentSettings?.let(dexopt::restoreCpuAfterBoot)
-            crashGuard.scheduleHealthy()
-            Log.i(TAG, "INSTALL_OPTIMIZATION_HOOK_READY background=$backgroundAvailable deferred=${deferredInstall != null} registration=$registrationAvailable thermalStandby=$thermalStandbyAvailable settingsCoalescing=$settingsCoalescingAvailable listGids=$listGidsAvailable intentCopy=$intentCopyAvailable")
+            if (dexopt != null) {
+                reloadGate.addRetireAction { dexopt.cancelCpuRestore() }
+                settings()?.let { dexopt.restoreCpuAfterBoot(it, work) }
+                crashGuard.scheduleHealthy()
+            }
+            registered.addAll(added)
+            deferred = queue
+            Log.i(TAG, "INSTALL_OPTIMIZATION_HOOK_READY registered=$registered deferred=${queue != null}")
             RegisterOutcome.REGISTERED
         }.getOrElse {
             transaction.rollback()
-            // 確定後の起動処理で失敗した場合も、フックと遅延コンパイル用ワーカーを解放する。
             transaction.releaseAll()
-            deferred = null
-            if (!coreResolved) {
-                // コア契約不一致で 1 つもフック登録していない場合は未完了起動として誤計上しない
-                crashGuard.markHealthy()
-            }
+            if (!coreResolved) crashGuard.markHealthy()
             Log.w(TAG, "Unsupported install dexopt layout", it)
             RegisterOutcome.FAILED
         }
@@ -241,6 +297,7 @@ class HookEntry : XposedModule() {
         deoptClasses: MutableSet<Class<*>>,
     ): Boolean = registerFeature(transaction, deoptClasses) { subTx, targets ->
         val access = PackageListGids.resolve(loader)
+        subTx.addCleanup { access.shutdown() }
         val scoped = ThreadLocal<PackageListGids.Scope>()
         access.resolveWarmup(loader)?.let { warmup ->
             subTx.addHook(
@@ -253,7 +310,8 @@ class HookEntry : XposedModule() {
                             if (result == true && session != null &&
                                 settings()?.getBoolean(InstallSettingsWrite.KEY, false) == true
                             ) {
-                                runCatching { warmup.prepare(session) }
+                                runCatching { warmup.prepare(session, work) }
+                                    .onFailure { Log.d(TAG, "GID の事前取得を予約できません", it) }
                             }
                             result
                         }
@@ -296,6 +354,8 @@ class HookEntry : XposedModule() {
                 },
         )
         targets += access.getGids.declaringClass
+        transaction.addCleanup { access.shutdown() }
+        reloadGate.addRetireAction { access.shutdown() }
         true
     }.getOrElse {
         Log.w(TAG, "Package list GID reuse unavailable", it)
@@ -459,6 +519,8 @@ class HookEntry : XposedModule() {
             access,
             { InstallMode.read(settings()) == InstallMode.COMPILE_AFTER },
             ::reportDeferredCompilation,
+            work = work,
+            exclusions = savedExclusions,
         )
         subTx.addCleanup { queue.shutdown() }
         subTx.addHook(
@@ -469,8 +531,10 @@ class HookEntry : XposedModule() {
                         val session = chain.thisObject
                         val starting = session != null && !access.isCommitted(session) && access.isOrdinarySession(session)
                         val result = chain.proceed()
-                        if (starting && result == true && session != null) {
-                            queue.begin(access.sessionId(session)) { access.usesHotReload(session) }
+                        if (starting && result == true) {
+                            queue.begin(access.sessionId(session), { access.packageName(session) }) {
+                                access.usesHotReload(session)
+                            }
                         }
                         result
                     }
@@ -488,7 +552,8 @@ class HookEntry : XposedModule() {
                         if (session != null) {
                             runCatching {
                                 queue.finish(access.sessionId(session), status,
-                                    { access.isDeferredCandidate(session) }, { access.packageName(session) })
+                                    { access.isDeferredCandidate(session) }, { access.packageName(session) },
+                                    { access.usesHotReload(session) })
                             }.onFailure { Log.w(TAG, "Could not process completed install session", it) }
                         }
                         result
@@ -566,27 +631,62 @@ internal class InstallDexoptAccess private constructor(
     private val appliedLogged = AtomicBoolean()
     private val failureLogged = AtomicBoolean()
     @Volatile private var nextBootRestore = 0L
+    private var retryTimer: ScheduledThreadPoolExecutor? = null
 
-    fun restoreCpuAfterBoot(settings: SharedPreferences) {
+    fun restoreCpuAfterBoot(settings: SharedPreferences, work: GenerationWork) {
         val now = SystemClock.elapsedRealtime()
         if (now < nextBootRestore) return
         synchronized(this) {
-            if (now < nextBootRestore) return
-            // フレームワークによっては初回のロック解除後に設定を取得できるようになる。
-            nextBootRestore = if (now < TimeUnit.MINUTES.toMillis(15)) now + 5_000 else Long.MAX_VALUE
-            val get = systemProperty ?: return
-            val set = setSystemProperty ?: return
-            runCatching {
-                val route = CpuRouting.persistedRoute(settings) ?: return
-                val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
-                val online = CpuProfiles.cpuIds(File("/sys/devices/system/cpu/online").readText().trim())
-                val restored = route.restore(boot, online, { get.invoke(null, it) as String }, { name, value ->
-                    set.invoke(null, name, value)
-                })
-                nextBootRestore = Long.MAX_VALUE
-                if (restored) Log.i(TAG, "INSTALL_OPTIMIZATION_CPU_RESTORED")
-            }.onFailure { Log.w(TAG, "Could not restore compilation CPU limits", it) }
+            if (now < nextBootRestore || retryTimer != null) return
+            attemptCpuRestore(settings, work, now)
         }
+    }
+
+    private fun attemptCpuRestore(settings: SharedPreferences, work: GenerationWork, now: Long) {
+        val deadline = TimeUnit.MINUTES.toMillis(15)
+        val get = systemProperty ?: return
+        val set = setSystemProperty ?: return
+        val result = runCatching {
+            val route = CpuRouting.persistedRoute(settings) ?: return@runCatching null
+            val boot = File("/proc/sys/kernel/random/boot_id").readText().trim()
+            val online = CpuProfiles.cpuIds(File("/sys/devices/system/cpu/online").readText().trim())
+            route.restore(boot, online, { get.invoke(null, it) as String }, { name, value ->
+                set.invoke(null, name, value)
+            })
+        }.onFailure { Log.w(TAG, "Could not restore compilation CPU limits", it) }
+            .getOrDefault(CpuRestoreResult.TEMPORARILY_UNAVAILABLE)
+        if (result != CpuRestoreResult.TEMPORARILY_UNAVAILABLE || now + 5_000 > deadline) {
+            cancelCpuRestore()
+            // ロック解除まで設定が読めない場合は、次のインストールでも確認する。
+            if (result == null && now < deadline) nextBootRestore = now + 5_000
+            if (result == CpuRestoreResult.RESTORED) Log.i(TAG, "INSTALL_OPTIMIZATION_CPU_RESTORED")
+            return
+        }
+        // タイマーを一つだけ使い、コア復帰後は次のインストールを待たずに復元する。
+        nextBootRestore = Long.MAX_VALUE
+        val timer = retryTimer ?: ScheduledThreadPoolExecutor(1) { task ->
+            Thread(task, "DexPilotCpuRestore").apply { isDaemon = true }
+        }.apply {
+            setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+            retryTimer = this
+        }
+        timer.schedule({
+            work.run {
+                synchronized(this) {
+                    if (retryTimer !== timer) return@synchronized
+                    val current = SystemClock.elapsedRealtime()
+                    if (current <= deadline) attemptCpuRestore(settings, work, current)
+                    else cancelCpuRestore()
+                }
+            }
+        }, 5, TimeUnit.SECONDS)
+    }
+
+    @Synchronized
+    fun cancelCpuRestore() {
+        nextBootRestore = Long.MAX_VALUE
+        retryTimer?.shutdown()
+        retryTimer = null
     }
 
     fun installPriority(settings: SharedPreferences): Int? {

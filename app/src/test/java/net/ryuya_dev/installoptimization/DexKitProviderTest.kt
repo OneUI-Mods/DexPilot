@@ -221,4 +221,47 @@ class DexKitProviderTest {
             warmupWorker.shutdownNow()
         }
     }
+
+    @Test
+    fun sevenRemoteHitsSkipCommitsAndChangesUseOneEditor() {
+        val jar = temp.newFile("services.jar")
+        val local = InMemorySharedPreferences()
+        val remote = InMemorySharedPreferences()
+        val features = InstallDexResolvers.ALL_FEATURES
+        fun warmup() = DexKitProvider.warmupWithStore(
+            features, jar, local, { remote },
+            batchScanner = { missing -> missing.associateWith {
+                DexKitProvider.ScanOutcome.Ready(mapOf("name" to it))
+            } },
+            logInfo = {}, logWarn = {},
+        )
+        warmup()
+        assertEquals(1, local.commitCount.get())
+        assertEquals(1, remote.commitCount.get())
+        assertEquals(7, remote.all.size)
+        warmup()
+        assertEquals(1, remote.commitCount.get())
+        val first = features.first()
+        remote.edit().putString("$first|old", "old")
+            .putString(DexFeatureCache.buildKey(first, jar), "missing")
+            .remove(DexFeatureCache.buildKey(features.last(), jar)).apply()
+        warmup()
+        assertEquals(2, remote.commitCount.get())
+        assertEquals(local.all, remote.all)
+    }
+
+    @Test
+    fun staleWarmupCannotReattachDeadServiceOrReplaceNewConnection() {
+        val first = DexKitProvider.nextConnection()
+        val old = InMemorySharedPreferences()
+        val current = InMemorySharedPreferences()
+        assertTrue(DexKitProvider.attachRemote(first, old))
+        val second = DexKitProvider.nextConnection()
+        assertNull(DexKitProvider.remoteCache)
+        assertFalse(DexKitProvider.attachRemote(first, old))
+        assertTrue(DexKitProvider.attachRemote(second, current))
+        assertFalse(DexKitProvider.attachRemote(first, old))
+        assertTrue(DexKitProvider.remoteCache === current)
+        DexKitProvider.nextConnection()
+    }
 }

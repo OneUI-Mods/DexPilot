@@ -237,6 +237,10 @@
                 android:minHeight="48dp"
                 android:text="@string/compile_partial_uncompiled" android:textAllCaps="false" />
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/resume_compile" style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:minHeight="48dp" android:visibility="gone" android:textAllCaps="false" />
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/cancel_compile" style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content" android:layout_height="wrap_content"
                 android:minHeight="48dp"

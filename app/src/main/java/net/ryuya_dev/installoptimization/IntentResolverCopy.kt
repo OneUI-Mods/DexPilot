@@ -26,8 +26,8 @@ internal class IntentResolverCopy private constructor(
     }
 
     private fun copyIndex(output: ArrayMap<String, Array<Any?>>, input: ArrayMap<String, Array<Any?>>) {
-        // These resolvers use the base snapshot method, which returns each element unchanged.
-        // Keep a separate array for every bucket, just as the platform does.
+        // 対象のリゾルバでは基底クラスのスナップショット処理が要素をそのまま返す。
+        // 標準実装に合わせてバケットごとに配列を分ける。
         output.clear()
         output.putAll(input)
         for (index in 0 until output.size) {
@@ -42,7 +42,7 @@ internal class IntentResolverCopy private constructor(
         ) return false
         val destinationFilters = filters.get(destination) as ArraySet<Any?>
         val sourceFilters = filters.get(source) as ArraySet<Any?>
-        // Pair entries keep the same identity and hash, as with the base snapshot method.
+        // 基底クラスと同様に、ペアの同一性とハッシュ値を保持する。
         destinationFilters.clear()
         destinationFilters.addAll(sourceFilters)
         for (index in indexes) {

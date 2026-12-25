@@ -47,7 +47,7 @@ internal class InstallSettingsWrite private constructor(
                 check(Modifier.isStatic(message.modifiers) && message.type == Int::class.javaPrimitiveType)
                 message.apply { isAccessible = true }.getInt(null)
             } else {
-                // The optimizer inlines the settings message constant on the reviewed builds.
+                // 確認済みのビルドでは設定メッセージの定数がインライン化される。
                 check(InstallerFramework.supports(InstallerFramework.Feature.SETTINGS_WRITE))
                 13
             }

@@ -30,7 +30,9 @@ class HotReloadLifecycleTest {
     private val events = mutableListOf<String>()
     private val healthy = CountDownLatch(1)
     private val gate = HotReloadGate()
+    private val work = GenerationWork(gate)
     private val coordinator = HotReloadCoordinator(
+        work = work,
         reloadGate = gate,
         hostLoaderProvider = { hostLoader },
         allowDeferredReload = {
@@ -121,7 +123,7 @@ class HotReloadLifecycleTest {
     }
 
     @Test
-    fun runningHookRefusesReloadOnAnotherThreadAndUnfreezesQueue() {
+    fun runningHookRefusesReloadBeforeFreezingQueue() {
         val reloader = Executors.newSingleThreadExecutor()
         try {
             val retired = gate.runOrBypass({ error("フックが既に停止しています") }) {
@@ -131,7 +133,7 @@ class HotReloadLifecycleTest {
                 }.get(3, TimeUnit.SECONDS)
             }
             assertFalse(retired)
-            assertEquals(listOf("allow", "unfreeze"), events)
+            assertTrue(events.isEmpty())
             assertOldGenerationHealthy()
         } finally {
             reloader.shutdownNow()
@@ -163,5 +165,42 @@ class HotReloadLifecycleTest {
         assertEquals(1L, healthy.count)
         assertEquals(1, CrashGuardStorage.read(stateFile, signatureKey = "fingerprint").strikes)
         assertTrue(gate.runOrBypass({ true }) { false })
+    }
+
+    @Test
+    fun runningIpcBlocksRetirementEvenAfterFutureIsCancelled() {
+        scheduleHealthy(50_000L)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val returned = CountDownLatch(1)
+        val ipc = checkNotNull(DexFeatureCache.ipcExecutorOrNull())
+        val future = ipc.submit {
+            work.run {
+                started.countDown()
+                // 割り込みだけでは終了しない Binder 呼び出しを再現する。
+                while (true) {
+                    try {
+                        release.await(3, TimeUnit.SECONDS)
+                        break
+                    } catch (_: InterruptedException) {
+                        continue
+                    }
+                }
+            }
+            returned.countDown()
+        }
+        try {
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            future.cancel(true)
+            assertTrue(work.busy)
+            assertFalse(prepareHotReload())
+            assertFalse(gate.isRetired)
+        } finally {
+            release.countDown()
+        }
+        assertTrue(returned.await(3, TimeUnit.SECONDS))
+        assertFalse(work.busy)
+        assertTrue(prepareHotReload())
+        assertNull(work.run { true })
     }
 }

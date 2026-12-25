@@ -34,16 +34,16 @@ class InstallOptimizationTest {
     fun schedulesOnlyOneCompilationForSuccessfulSessions() {
         val sessions = DeferredSessions()
         assertTrue(sessions.remember(3, 100))
-        assertFalse(sessions.finish(3, false))
-        assertFalse(sessions.finish(3, true))
+        assertFalse(sessions.finish(3, false, now = 105))
+        assertFalse(sessions.finish(3, true, now = 105))
         assertTrue(sessions.remember(4, 102))
-        assertTrue(sessions.finish(4, true))
-        assertFalse(sessions.finish(4, true))
+        assertTrue(sessions.finish(4, true, now = 105))
+        assertFalse(sessions.finish(4, true, now = 105))
         assertTrue(sessions.remember(5, 103))
         assertFalse(sessions.hasActive(1_300_000))
-        assertTrue(sessions.finish(6, true, allowUntracked = true))
-        assertFalse(sessions.finish(6, true, allowUntracked = true))
-        assertFalse(sessions.finish(7, false, allowUntracked = true))
+        assertTrue(sessions.finish(6, true, allowUntracked = true, now = 105))
+        assertFalse(sessions.finish(6, true, allowUntracked = true, now = 105))
+        assertFalse(sessions.finish(7, false, allowUntracked = true, now = 105))
     }
 
     @Test
@@ -107,7 +107,7 @@ class InstallOptimizationTest {
         val speed = "DexContainerFileDexoptResult{primaryAbi=true, actualCompilerFilter=speed, status=PERFORMED}"
         val verify = speed.replace("speed", "verify")
         assertEquals(CompileResult.COMPILED, ArtStatusParser.compileResult("$speed\nFinal Status: PERFORMED"))
-        assertEquals(CompileResult.UNCHANGED, ArtStatusParser.compileResult("$verify\nFinal Status: PERFORMED"))
+        assertEquals(CompileResult.VERIFIED_ONLY, ArtStatusParser.compileResult("$verify\nFinal Status: PERFORMED"))
         assertEquals(CompileResult.UNCHANGED, ArtStatusParser.compileResult("Final Status: SKIPPED"))
         assertEquals(CompileResult.FAILED, ArtStatusParser.compileResult("Final Status: CANCELLED"))
         assertEquals(CompileResult.FAILED, ArtStatusParser.compileResult("Final Status: FAILED"))
@@ -142,6 +142,9 @@ class InstallOptimizationTest {
             "test.uncompiled" to DexStatus.UNCOMPILED,
             "test.unknown" to DexStatus.UNKNOWN,
         ), ArtStatusParser.parse(dump))
+        dump.reader().buffered().use { reader ->
+            assertEquals(ArtStatusParser.parse(dump), ArtStatusParser.parse(reader.lineSequence().constrainOnce()))
+        }
     }
 
     @Test
@@ -175,17 +178,18 @@ class InstallOptimizationTest {
         fun restore(boot: String, online: List<Int> = (0..7).toList()) =
             route.restore(boot, online, properties::getValue, properties::set)
 
-        assertFalse(restore(route.boot))
-        assertFalse(restore(restarted, listOf(0, 1)))
+        assertEquals(CpuRestoreResult.EXTERNAL_CHANGE, restore(route.boot))
+        assertEquals(CpuRestoreResult.TEMPORARILY_UNAVAILABLE, restore(restarted, listOf(0, 1)))
+        assertEquals(CpuRoute.properties(baseline), properties)
         val customized = CpuWorkload.INSTALL.threadsProperty
         properties[customized] = "7"
-        assertFalse(restore(restarted))
+        assertEquals(CpuRestoreResult.EXTERNAL_CHANGE, restore(restarted))
         assertEquals("7", properties[customized])
 
         properties[customized] = ""
-        assertTrue(restore(restarted))
+        assertEquals(CpuRestoreResult.RESTORED, restore(restarted))
         assertEquals(CpuRoute.properties(applied), properties)
-        assertFalse(restore(restarted))
+        assertEquals(CpuRestoreResult.ALREADY_APPLIED, restore(restarted))
     }
 
     @Test
@@ -221,5 +225,36 @@ class InstallOptimizationTest {
         assertEquals(listOf(0, 1, 4, 5), CpuProfiles.cpuIds("0-1,4,5,5"))
         assertEquals(emptyList<Int>(), CpuProfiles.cpuIds("0-1000"))
         assertEquals(emptyList<Int>(), CpuProfiles.cpuIds("0,garbage"))
+    }
+
+    @Test
+    fun streamingCombinesRepeatedHeadersAndMixedPrimarySplits() {
+        val lines = sequenceOf(
+            "[example.mixed]", "arm64: [status=speed] [primary-abi]",
+            "[example.unknown]", "arm64: [status=other] [primary-abi]",
+            "[example.mixed]", "arm64: [status=speed-profile] [primary-abi]",
+            "[example.unknown]", "arm64: [status=verify] [primary-abi]",
+        )
+        assertEquals(mapOf("example.mixed" to DexStatus.PROFILE, "example.unknown" to DexStatus.UNKNOWN),
+            ArtStatusParser.parse(lines.constrainOnce()))
+    }
+
+    @Test
+    fun verifiedSplitDoesNotOverrideAnActualCompilation() {
+        val verify = "DexContainerFileDexoptResult{actualCompilerFilter=verify, status=PERFORMED}"
+        val speed = verify.replace("verify", "speed")
+        assertEquals(CompileResult.COMPILED, ArtStatusParser.compileResult("$verify\n$speed\nFinal Status: PERFORMED"))
+        assertEquals(CompileResult.VERIFIED_ONLY, ArtStatusParser.compileResult(
+            verify.replace("PERFORMED", "SKIPPED") + "\nFinal Status: SKIPPED"))
+    }
+
+    @Test
+    fun shellRejectsInvalidPackageNamesAndPrioritiesBeforeStartingSu() {
+        for (name in listOf("", "example..invalid", "example.invalid name", "example.invalid\n")) {
+            assertTrue(runCatching { RootShell.compile(name, null) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(runCatching {
+            RootShell.compile("example.valid", "unknown")
+        }.exceptionOrNull() is IllegalArgumentException)
     }
 }

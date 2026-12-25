@@ -8,31 +8,44 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal interface DeferredCompiler {
+    fun permitsParallel(): Boolean
+    fun compile(packageName: String, signal: CancellationSignal): DeferredArtResult
+}
+
 internal class DeferredDexopt(
-    private val art: DeferredArtAccess,
+    private val art: DeferredCompiler,
     private val enabled: () -> Boolean,
     private val reportProgress: (String, Boolean) -> Unit = { _, _ -> },
+    private val work: GenerationWork = GenerationWork(),
+    private val clock: () -> Long = SystemClock::uptimeMillis,
+    exclusions: ByteArray = byteArrayOf(),
 ) {
+    // 待機タイマーは次の期限まで眠らせ、実行ワーカーは処理が終わったら解放する。
+    private val timer = ScheduledThreadPoolExecutor(1) { task ->
+        Thread(task, "InstallOptimization-timer").apply { isDaemon = true }
+    }.apply { removeOnCancelPolicy = true }
     // ART の処理を 2 件並行で実行中でも、キャンセル用に 1 スレッドを確保する。
-    private val worker = ScheduledThreadPoolExecutor(3) { task ->
+    private val worker = ThreadPoolExecutor(3, 3, 20, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
         Thread({
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }.getOrDefault(Unit)
             task.run()
         }, "InstallOptimization-dexopt").apply { isDaemon = true }
-    }.apply {
-        setKeepAliveTime(2, TimeUnit.SECONDS)
-        allowCoreThreadTimeOut(true)
-        removeOnCancelPolicy = true
-    }
-    private val pending = DeferredSessions()
+    }.apply { allowCoreThreadTimeOut(true) }
+    private val pending = DeferredSessions(exclusions)
     private val waiting = LinkedHashSet<String>()
     private val installWindow = DeferredInstallWindow()
     private var scheduled: ScheduledFuture<*>? = null
@@ -42,13 +55,20 @@ internal class DeferredDexopt(
     private var cpuSample: RegistrationLoad? = null
     private var frozenUntil = 0L
 
-    fun begin(id: Int, isHotReloadModule: () -> Boolean) {
+    fun begin(id: Int, packageName: () -> String? = { null }, isHotReloadModule: () -> Boolean) {
         if (!enabled()) return
         // APK の ZIP ディレクトリの読み取り中に他のフックを待たせないよう、ロックの外で調べる。
-        val hotReload = isHotReloadModule()
+        val hotReload = runCatching(isHotReloadModule).getOrDefault(true)
+        val name = runCatching(packageName).getOrNull()?.takeIf { it.isNotBlank() }
         synchronized(this) {
-            val now = SystemClock.uptimeMillis()
-            if (hotReload) pending.finish(id, succeeded = false, allowUntracked = true)
+            val now = clock()
+            if (hotReload) {
+                pending.exclude(id, now, name)
+                // 更新前の APK で待機中だった同一パッケージも除外する。
+                if (name != null) waiting.remove(name)
+            } else if (name != null) {
+                pending.beginOrdinary(id, name)
+            }
             if (now < frozenUntil) return
             installWindow.begin(id, now)
             cpuSample = null
@@ -57,8 +77,10 @@ internal class DeferredDexopt(
                 cancellationRequested = true
                 val signal = active.values.last()
                 worker.execute {
-                    runCatching { signal.cancel() }.onFailure {
-                        Log.w(TAG, "Could not cancel deferred compilation", it)
+                    work.run {
+                        runCatching { signal.cancel() }.onFailure {
+                            Log.w(TAG, "Could not cancel deferred compilation", it)
+                        }
                     }
                 }
             }
@@ -68,20 +90,34 @@ internal class DeferredDexopt(
 
     @Synchronized
     fun remember(id: Int): Boolean {
-        val now = SystemClock.uptimeMillis()
+        val now = clock()
         return now >= frozenUntil && pending.remember(id, now)
     }
 
-    @Synchronized
-    fun finish(id: Int, status: Int, candidate: () -> Boolean, packageName: () -> String?) {
-        val now = SystemClock.uptimeMillis()
-        val eligible = status == INSTALL_SUCCEEDED && now >= frozenUntil && enabled()
-        val needsCompile = pending.finish(id, eligible, eligible && candidate())
-        if (needsCompile) {
-            packageName()?.takeIf { it.isNotBlank() }?.let { waiting.add(it) }
+    fun finish(
+        id: Int,
+        status: Int,
+        candidate: () -> Boolean,
+        packageName: () -> String?,
+        isHotReloadModule: () -> Boolean,
+    ) {
+        // 開始時に見えなかったセッションも終了時に再判定する。判定不能時は安全側に倒す。
+        val success = status == INSTALL_SUCCEEDED && enabled()
+        val excluded = success && runCatching(isHotReloadModule).getOrDefault(true)
+        val name = if (success) runCatching(packageName).getOrNull()?.takeIf { it.isNotBlank() } else null
+        synchronized(this) {
+            val now = clock()
+            val skip = excluded || pending.isExcluded(id, name, now)
+            if (skip && success) {
+                pending.exclude(id, now, name)
+                if (name != null) waiting.remove(name)
+            }
+            val eligible = success && !skip && name != null && now >= frozenUntil
+            val needsCompile = pending.finish(id, eligible, eligible && candidate(), now)
+            if (needsCompile && name != null) waiting.add(name)
+            installWindow.finish(id, now, needsCompile)
+            schedule(now)
         }
-        installWindow.finish(id, now, needsCompile)
-        schedule(now)
     }
 
     private fun schedule(now: Long) {
@@ -100,7 +136,7 @@ internal class DeferredDexopt(
         } else {
             remaining
         }
-        scheduled = worker.schedule({ runReady(token) }, delay, TimeUnit.MILLISECONDS)
+        scheduled = timer.schedule({ work.run { runReady(token) } }, delay, TimeUnit.MILLISECONDS)
     }
 
     private fun runReady(token: Long) {
@@ -110,7 +146,7 @@ internal class DeferredDexopt(
             cpuSample.takeIf { waiting.size > 1 }
         }
         // ファイルと温度の読み取りはインストール用フックの外で、ロックを保持せずに行う。
-        val now = SystemClock.uptimeMillis()
+        val now = clock()
         val cpu = if (previous != null || installWindowNeedsSample(token, now)) readCpuLoad(now) else null
         val parallel = cpu != null && previous != null &&
             now - previous.timestamp in 100..1_000 &&
@@ -122,7 +158,7 @@ internal class DeferredDexopt(
             val remaining = installWindow.remaining(now)
             cpuSample = cpu
             if (remaining > 0) {
-                scheduled = worker.schedule({ runReady(token) }, remaining, TimeUnit.MILLISECONDS)
+                scheduled = timer.schedule({ work.run { runReady(token) } }, remaining, TimeUnit.MILLISECONDS)
                 return
             }
             if (!enabled()) {
@@ -136,7 +172,7 @@ internal class DeferredDexopt(
                 waiting.remove(name)
                 val signal = CancellationSignal()
                 active[name] = signal
-                worker.execute { compile(name, signal) }
+                worker.execute { work.run { compile(name, signal) } }
             }
         }
     }
@@ -152,7 +188,7 @@ internal class DeferredDexopt(
     private fun compile(name: String, signal: CancellationSignal) {
         var retry = false
         try {
-            runCatching { reportProgress(name, true) }
+            runCatching { reportProgress(name, true) }.onFailure { Log.w(TAG, "開始通知に失敗しました", it) }
             when (art.compile(name, signal)) {
                 DeferredArtResult.DONE -> Log.i(TAG, "INSTALL_OPTIMIZATION_DEFERRED_FINISHED")
                 DeferredArtResult.NO_CODE -> Unit
@@ -161,19 +197,19 @@ internal class DeferredDexopt(
         } catch (error: Exception) {
             Log.w(TAG, "Deferred compilation failed", error)
         } finally {
-            runCatching { reportProgress(name, false) }
+            runCatching { reportProgress(name, false) }.onFailure { Log.w(TAG, "終了通知に失敗しました", it) }
             synchronized(this) {
                 active.remove(name)
                 if (retry && enabled()) waiting.add(name)
-                if (active.isEmpty()) schedule(SystemClock.uptimeMillis())
+                if (active.isEmpty()) schedule(clock())
             }
         }
     }
 
     @Synchronized
     fun allowReload(): Boolean {
-        val now = SystemClock.uptimeMillis()
-        if (active.isNotEmpty() || pending.hasActive(now)) return false
+        val now = clock()
+        if (active.isNotEmpty() || installWindow.hasActive(now) || pending.hasActive(now)) return false
         if (waiting.isNotEmpty()) {
             if (enabled()) return false
             waiting.clear()
@@ -182,6 +218,9 @@ internal class DeferredDexopt(
         frozenUntil = now + 10_000
         return true
     }
+
+    @Synchronized
+    fun savedExclusions(): ByteArray = pending.snapshot(clock())
 
     /** ホットリロードが後段のゲートで拒否された場合に、リロード用の受付凍結を解除する。 */
     @Synchronized
@@ -196,6 +235,7 @@ internal class DeferredDexopt(
             scheduled = null
             scheduleToken++
         }
+        timer.shutdownNow()
         worker.shutdownNow()
     }
 
@@ -225,6 +265,11 @@ internal class DeferredInstallWindow(
         }
     }
 
+    fun hasActive(now: Long): Boolean {
+        removeExpired(now)
+        return installingUntil.isNotEmpty()
+    }
+
     fun remaining(now: Long): Long {
         removeExpired(now)
         val activeUntil = installingUntil.values.maxOrNull() ?: 0L
@@ -236,9 +281,51 @@ internal class DeferredInstallWindow(
     }
 }
 
-internal class DeferredSessions {
+internal class DeferredSessions(saved: ByteArray = byteArrayOf()) {
+    private data class Finished(val expiry: Long, val excludedPackage: String? = null)
     private val marked = LinkedHashMap<Int, Long>()
-    private val finished = LinkedHashSet<Int>()
+    private val finished = LinkedHashMap<Int, Finished>()
+    private val excludedPackages = HashMap<String, Int>()
+    private val retention = TimeUnit.MINUTES.toMillis(20)
+
+    init {
+        if (saved.isNotEmpty()) runCatching {
+            DataInputStream(saved.inputStream()).use { input ->
+                require(input.readInt() == FORMAT)
+                repeat(input.readInt().also { require(it in 0..MAX_FINISHED) }) {
+                    val id = input.readInt().also { require(it > 0) }
+                    val expiry = input.readLong()
+                    val name = input.readUTF().takeIf { it.isNotEmpty() }
+                    record(id, Finished(expiry, name))
+                }
+            }
+        }.onFailure {
+            finished.clear()
+            excludedPackages.clear()
+        }
+    }
+
+    private fun record(id: Int, entry: Finished) {
+        // 期限順に保持し、通常のインストールでは期限切れの先頭部分だけを調べる。
+        forget(id)
+        finished[id] = entry
+        entry.excludedPackage?.let { excludedPackages[it] = id }
+        if (finished.size > MAX_FINISHED) forget(finished.keys.first())
+    }
+
+    private fun forget(id: Int) {
+        finished.remove(id)?.excludedPackage?.let { excludedPackages.remove(it, id) }
+    }
+
+    fun beginOrdinary(id: Int, name: String) {
+        // 同名の通常 APK に置き換わった場合、旧セッションの重複防止だけを残す。
+        val previousId = excludedPackages[name] ?: return
+        if (previousId != id) excludedPackages.remove(name)
+    }
+
+    fun isExcluded(id: Int, name: String?, now: Long): Boolean =
+        finished[id]?.let { it.expiry > now && it.excludedPackage != null } == true ||
+            (name != null && excludedPackages[name]?.let { finished[it]?.expiry }?.let { it > now } == true)
 
     fun remember(id: Int, now: Long): Boolean {
         hasActive(now)
@@ -247,16 +334,50 @@ internal class DeferredSessions {
         return true
     }
 
-    fun finish(id: Int, succeeded: Boolean, allowUntracked: Boolean = false): Boolean {
+    fun exclude(id: Int, now: Long, packageName: String? = null) {
+        if (id <= 0) return
+        marked.remove(id)
+        record(id, Finished(now + retention, packageName))
+    }
+
+    fun finish(id: Int, succeeded: Boolean, allowUntracked: Boolean = false, now: Long): Boolean {
+        hasActive(now)
         val tracked = marked.remove(id) != null
-        if (id <= 0 || (!tracked && !allowUntracked) || !finished.add(id)) return false
-        if (finished.size > 4096) finished.remove(finished.first())
+        if (id <= 0 || (!tracked && !allowUntracked) || id in finished) return false
+        exclude(id, now)
         return succeeded
     }
 
     fun hasActive(now: Long): Boolean {
-        marked.entries.removeIf { now - it.value > TimeUnit.MINUTES.toMillis(20) }
+        marked.entries.removeIf { now - it.value >= retention }
+        while (finished.isNotEmpty()) {
+            val oldest = finished.entries.first()
+            if (oldest.value.expiry > now) break
+            forget(oldest.key)
+        }
         return marked.isNotEmpty()
+    }
+
+    /** 旧世代の型を参照しないよう、ID・有効期限・除外パッケージ名をバイト列にする。 */
+    fun snapshot(now: Long): ByteArray {
+        hasActive(now)
+        if (finished.isEmpty()) return byteArrayOf()
+        val bytes = ByteArrayOutputStream()
+        DataOutputStream(bytes).use { output ->
+            output.writeInt(FORMAT)
+            output.writeInt(finished.size)
+            for ((id, entry) in finished) {
+                output.writeInt(id)
+                output.writeLong(entry.expiry)
+                output.writeUTF(entry.excludedPackage?.takeIf { excludedPackages[it] == id }.orEmpty())
+            }
+        }
+        return bytes.toByteArray()
+    }
+
+    private companion object {
+        const val FORMAT = 1
+        const val MAX_FINISHED = 4096
     }
 }
 
@@ -318,7 +439,7 @@ internal class DeferredArtAccess private constructor(
     private val params: Any,
     private val code: PackageCodeAccess?,
     private val device: DeferredDeviceState?,
-) {
+) : DeferredCompiler {
     fun sessionId(session: Any): Int = id.getInt(session)
     fun packageName(session: Any): String? = getPackageName.invoke(session) as String?
 
@@ -338,9 +459,9 @@ internal class DeferredArtAccess private constructor(
             filter.get(sessionParams.get(session)) == null
     }.getOrDefault(false)
 
-    fun permitsParallel(): Boolean = cancelledDexoptStatus != null && device?.permitsParallel() == true
+    override fun permitsParallel(): Boolean = cancelledDexoptStatus != null && device?.permitsParallel() == true
 
-    fun compile(packageName: String, signal: CancellationSignal): DeferredArtResult {
+    override fun compile(packageName: String, signal: CancellationSignal): DeferredArtResult {
         if (signal.isCanceled) return DeferredArtResult.CANCELLED
         val pm = checkNotNull(getManager.invoke(null, pmClass))
         return (snapshot.invoke(pm) as AutoCloseable).use { fresh ->

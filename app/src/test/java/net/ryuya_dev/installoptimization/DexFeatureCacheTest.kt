@@ -188,4 +188,77 @@ class DexFeatureCacheTest {
             worker.shutdownNow()
         }
     }
+
+    @Test
+    fun repliesRequireBothCurrentVersionAndCurrentSchemaEvenForNegativeResults() {
+        val version = BuildConfig.VERSION_CODE
+        val schema = DexFeatureCache.SCHEMA_VERSION
+        assertTrue(DexFeatureCache.acceptsReply(version, schema))
+        for (other in listOf(-1, version - 1, version + 1)) {
+            assertFalse(DexFeatureCache.acceptsReply(other, schema))
+        }
+        for (other in listOf(-1, schema - 1, schema + 1)) {
+            assertFalse(DexFeatureCache.acceptsReply(version, other))
+        }
+    }
+
+    @Test
+    fun startupCombinesSevenMissesIntoOneSaveAndOneCallbackThenUsesDisk() {
+        val jar = temp.newFile("services.jar")
+        val file = File(temp.root, "features.properties")
+        val features = InstallDexResolvers.ALL_FEATURES.associateWith { jar.path }
+        val saves = mutableListOf<String>()
+        val callbacks = mutableListOf<Set<String>>()
+        val missing = InstallDexResolvers.FEATURE_THERMAL_STANDBY
+        fun configure() {
+            DexFeatureCache.fingerprintProvider = { "test" }
+            DexFeatureCache.cacheFile = file
+            DexFeatureCache.backgroundExecutorOverride = Executor { it.run() }
+            DexFeatureCache.logDebug = { saves.add(it) }
+        }
+        configure()
+        DexFeatureCache.providerInvoker = {
+            if (it == missing) DexFeatureCache.CachedEntry(false, emptyMap())
+            else DexFeatureCache.CachedEntry(true, mapOf("target" to it))
+        }
+        DexFeatureCache.prepare(features) { callbacks.add(it) }
+        assertEquals(listOf("DEXKIT_DISK_SAVED count=7"), saves)
+        assertEquals(listOf(features.keys - missing), callbacks)
+        assertTrue(file.isFile)
+        assertFalse(temp.root.listFiles().orEmpty().any { it.name.endsWith(".tmp") })
+        DexFeatureCache.resetForTest()
+        configure()
+        val calls = AtomicInteger()
+        DexFeatureCache.providerInvoker = { calls.incrementAndGet(); null }
+        val first = features.keys.first()
+        assertTrue(DexFeatureCache.readDisk(DexFeatureCache.buildKey(first, jar))!!.ready)
+        // 初回の読み込み後は残りの機能でもディスクを開き直さない。
+        assertTrue(file.delete())
+        DexFeatureCache.prepare(features) { callbacks.add(it) }
+        assertEquals(0, calls.get())
+        assertEquals(1, saves.size)
+        assertEquals(1, callbacks.size)
+    }
+
+    @Test
+    fun sevenRemoteHitsAreMirroredInOneWriteWithoutCallingProvider() {
+        val jar = temp.newFile("services.jar")
+        val prefs = InMemorySharedPreferences()
+        val features = InstallDexResolvers.ALL_FEATURES.associateWith { jar.path }
+        DexFeatureCache.cacheFile = File(temp.root, "features.properties")
+        DexFeatureCache.fingerprintProvider = { "test" }
+        val saves = mutableListOf<String>()
+        DexFeatureCache.logDebug = { saves.add(it) }
+        DexFeatureCache.backgroundExecutorOverride = Executor { it.run() }
+        for (feature in features.keys) {
+            prefs.edit().putString(DexFeatureCache.buildKey(feature, jar),
+                DexFeatureCache.encode(true, mapOf("feature" to feature))).apply()
+        }
+        DexFeatureCache.configureRemote(prefs)
+        DexFeatureCache.prepare(features) { error("リモート設定からの取得で再評価は不要") }
+        assertEquals(listOf("DEXKIT_DISK_SAVED count=7"), saves)
+        for (feature in features.keys) {
+            assertEquals(feature, DexFeatureCache.readDisk(DexFeatureCache.buildKey(feature, jar))?.bindings?.get("feature"))
+        }
+    }
 }

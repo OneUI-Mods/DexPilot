@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import org.xmlpull.v1.XmlPullParser
@@ -12,7 +13,6 @@ import java.text.Collator
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class DexRestriction { DEBUGGABLE, VM_SAFE_MODE, EMBEDDED_DEX }
 
@@ -37,13 +37,14 @@ private val searchSeparator = Regex("[\\s\\p{Z}]+")
 internal fun appSearchTerms(query: CharSequence?): List<String> =
     query?.trim()?.takeIf { it.isNotEmpty() }?.split(searchSeparator).orEmpty()
 
-internal enum class DexIssue { ROOT_REQUIRED, READ_FAILED }
+internal enum class DexIssue { ROOT_REQUIRED, READ_FAILED, START_FAILED, TIMED_OUT }
 internal data class CompileProgress(val total: Int, val done: Int, val label: String)
 internal data class CompileSummary(
     val compiled: Int,
     val unchanged: Int,
     val failed: Int,
     val cancelled: Boolean,
+    val verified: Int = 0,
 )
 internal data class DexScreen(
     val apps: List<InstalledApp> = emptyList(),
@@ -53,6 +54,7 @@ internal data class DexScreen(
     val issue: DexIssue? = null,
     val progress: CompileProgress? = null,
     val summary: CompileSummary? = null,
+    val remaining: List<String> = emptyList(),
 )
 
 internal class DexoptController(private val context: Context, private val cpuProfiles: CpuProfiles) {
@@ -61,14 +63,14 @@ internal class DexoptController(private val context: Context, private val cpuPro
     private val main = Handler(Looper.getMainLooper())
     private val worker = ThreadPoolExecutor(1, 1, 20, TimeUnit.SECONDS, LinkedBlockingQueue())
         .apply { allowCoreThreadTimeOut(true) }
-    private val stopRequested = AtomicBoolean()
+    private val resumePrefs by lazy {
+        context.createDeviceProtectedStorageContext().getSharedPreferences("manual_compile", Context.MODE_PRIVATE)
+    }
+    var pendingRun: CompileRun? = null
+        private set
 
     fun ensureLoaded() {
         if (mutableState.value?.loaded != true) refresh()
-    }
-
-    fun refresh() = start { previous ->
-        load().copy(summary = previous.summary)
     }
 
     fun compileApp(packageName: String) {
@@ -86,43 +88,103 @@ internal class DexoptController(private val context: Context, private val cpuPro
         if (apps.isNotEmpty()) compile(apps, batch = true)
     }
 
+    fun resumeCompilation() {
+        val current = mutableState.value ?: return
+        val available = current.apps.associateBy { it.packageName }
+        val targets = current.remaining.mapNotNull { available[it]?.takeIf(InstalledApp::canCompile) }
+        if (targets.isNotEmpty()) compile(targets, batch = resumePrefs.getBoolean("batch", true))
+    }
+
     fun stopAfterCurrent() {
-        stopRequested.set(true)
+        pendingRun?.stopAfterCurrent = true
     }
 
     private fun compile(targets: List<InstalledApp>, batch: Boolean) {
-        if (mutableState.value?.rootReady != true || mutableState.value?.busy == true) return
-        CompileNotificationService.begin(context, targets.size, targets.first().label, batch)
-        start { previous ->
-            var compiled = 0
-            var unchanged = 0
-            var failed = 0
-            val priority = runCatching { cpuProfiles.commandPriority(batch) }.getOrNull()
-            for (app in targets) {
-                if (stopRequested.get()) break
-                CompileNotificationService.update(context, targets.size,
-                    compiled + unchanged + failed, app.label)
-                mutableState.postValue(previous.copy(busy = true, summary = null,
-                    progress = CompileProgress(targets.size, compiled + unchanged + failed, app.label)))
-                when (runCatching { RootShell.compile(app.packageName, priority) }.getOrDefault(CompileResult.FAILED)) {
-                    CompileResult.COMPILED -> compiled++
-                    CompileResult.UNCHANGED -> unchanged++
-                    CompileResult.FAILED -> failed++
-                }
-            }
-            val summary = CompileSummary(compiled, unchanged, failed, compiled + unchanged + failed < targets.size)
-            CompileNotificationService.finish(context, summary)
-            load().copy(summary = summary)
+        val current = mutableState.value ?: return
+        if (!current.rootReady || current.busy || pendingRun != null) return
+        val request = CompileRun(targets, batch)
+        pendingRun = request
+        mutableState.value = current.copy(busy = true, issue = null, summary = null)
+        if (!CompileNotificationService.begin(context)) {
+            CompileNotificationService.stopServiceFallback(context)
+            startFailed(request)
         }
     }
 
-    private fun start(action: (DexScreen) -> DexScreen) {
+    fun startFailed(request: CompileRun) {
+        if (pendingRun !== request) return
+        pendingRun = null
+        mutableState.value = mutableState.value?.copy(busy = false, issue = DexIssue.START_FAILED)
+        CompileNotificationService.reportStartFailure(context)
+    }
+
+    fun timedOut(request: CompileRun, remaining: List<String>) {
+        if (pendingRun !== request) return
+        val current = mutableState.value ?: return
+        val pending = (remaining + (current.remaining - request.targets.map { it.packageName }.toSet())).distinct()
+        saveRemaining(pending, request.batch || pending.size > 1)
+        mutableState.value = current.copy(progress = null, issue = DexIssue.TIMED_OUT, remaining = pending)
+    }
+
+    private fun saveRemaining(packages: List<String>, batch: Boolean) {
+        runCatching {
+            resumePrefs.edit().putString("remaining", packages.joinToString("\n")).putBoolean("batch", batch).apply()
+        }.onFailure { Log.w(TAG, "未処理の一覧を保存できません", it) }
+    }
+
+    fun started(request: CompileRun, service: CompileNotificationService) {
+        check(pendingRun === request)
+        worker.execute {
+            val summary = request.execute(
+                priority = { cpuProfiles.commandPriority(request.batch) },
+                compile = RootShell::compile,
+                update = { progress ->
+                    main.post {
+                        if (pendingRun === request && !request.timedOut) {
+                            runCatching { service.update(request, progress) }
+                                .onFailure { Log.w(TAG, "進捗通知を更新できません", it) }
+                            mutableState.value = mutableState.value?.copy(progress = progress)
+                        }
+                    }
+                },
+                finish = { result ->
+                    check(main.post {
+                        runCatching { service.finish(request, result) }
+                            .onFailure { CompileNotificationService.stopServiceFallback(context) }
+                    })
+                },
+                stopService = { CompileNotificationService.stopServiceFallback(context) },
+            )
+            main.post {
+                if (pendingRun !== request) return@post
+                pendingRun = null
+                val current = checkNotNull(mutableState.value)
+                if (request.timedOut) {
+                    mutableState.value = current.copy(busy = false, progress = null)
+                } else {
+                    if (current.remaining.isNotEmpty()) {
+                        val count = summary.compiled + summary.verified + summary.unchanged + summary.failed
+                        val processed = request.targets.take(count).mapTo(hashSetOf()) { it.packageName }
+                        saveRemaining(current.remaining - processed, resumePrefs.getBoolean("batch", true))
+                    }
+                    // 一覧の再取得まで操作を無効にして、完了直後の二重投入を防ぐ。
+                    mutableState.value = current.copy(progress = null)
+                    loadAsync(current.copy(progress = null, summary = summary))
+                }
+            }
+        }
+    }
+
+    fun refresh() {
         val previous = mutableState.value ?: DexScreen()
         if (previous.busy) return
-        stopRequested.set(false)
         mutableState.value = previous.copy(busy = true, issue = null, summary = null, progress = null)
+        loadAsync(previous)
+    }
+
+    private fun loadAsync(previous: DexScreen) {
         worker.execute {
-            val next = runCatching { action(previous) }.getOrElse {
+            val next = runCatching { load().copy(summary = previous.summary) }.getOrElse {
                 previous.copy(loaded = true, issue = DexIssue.READ_FAILED)
             }
             main.post { mutableState.value = next.copy(busy = false, progress = null) }
@@ -160,10 +222,7 @@ internal class DexoptController(private val context: Context, private val cpuPro
         val installed = manager.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
         val root = RootShell.available()
         val parsed = if (root) {
-            runCatching {
-                ArtStatusParser.parse(RootShell.run("pm art dump", 90).requireSuccess())
-                    .also { check(it.isNotEmpty()) }
-            }.getOrNull()
+            runCatching { RootShell.artStatus() }.getOrNull()
         } else null
         val collator = Collator.getInstance()
         val apps = installed.map { app ->
@@ -189,6 +248,12 @@ internal class DexoptController(private val context: Context, private val cpuPro
             parsed == null -> DexIssue.READ_FAILED
             else -> null
         }
-        return DexScreen(apps = apps, rootReady = root && parsed != null, loaded = true, issue = issue)
+        val ready = root && parsed != null
+        val pending = resumePrefs.getString("remaining", null).orEmpty().lineSequence().filter { it.isNotBlank() }.toList()
+        val remaining = if (ready && pending.isNotEmpty()) {
+            val available = apps.asSequence().filter { it.canCompile }.map { it.packageName }.toHashSet()
+            pending.filter { it in available }
+        } else pending
+        return DexScreen(apps = apps, rootReady = ready, loaded = true, issue = issue, remaining = remaining)
     }
 }

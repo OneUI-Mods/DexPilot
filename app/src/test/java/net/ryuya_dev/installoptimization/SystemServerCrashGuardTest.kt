@@ -20,7 +20,7 @@ class SystemServerCrashGuardTest {
     @get:Rule val temp = TemporaryFolder()
 
     @Test
-    fun schedulerIsLazyTimesOutAndCannotRestartAfterShutdown() {
+    fun schedulerWaitsForDeadlineWithoutPollingAndCannotRestartAfterShutdown() {
         val healthy = CountDownLatch(1)
         val guard = SystemServerCrashGuard(
             stateFile = File(temp.root, "dexpilot_guard.properties"),
@@ -35,8 +35,7 @@ class SystemServerCrashGuardTest {
             assertNull(guard.currentSchedulerForTest())
             guard.scheduleHealthy()
             val scheduler = checkNotNull(guard.currentSchedulerForTest())
-            assertTrue(scheduler.allowsCoreThreadTimeOut())
-            assertEquals(5_000L, scheduler.getKeepAliveTime(TimeUnit.MILLISECONDS))
+            assertFalse(scheduler.allowsCoreThreadTimeOut())
             assertTrue(scheduler.removeOnCancelPolicy)
             val pending = scheduler.queue.single() as ScheduledFuture<*>
 
@@ -314,5 +313,24 @@ class SystemServerCrashGuardTest {
         } finally {
             guard.shutdown()
         }
+    }
+
+    @Test
+    fun onlyConfirmedMatchingReportsAreHealthy() {
+        val prefs = InMemorySharedPreferences()
+        fun read(epoch: Long = 4L) = SystemServerCrashGuard.readReportedStatus(prefs, epoch, 64, "fp")
+        fun report(pending: Boolean, version: Int = 64, blocked: Boolean = false) {
+            assertTrue(DexKitProvider.saveGuardReport(prefs, pending, blocked, 3, version, "fp", 4L))
+        }
+        assertEquals(SystemServerCrashGuard.ReportedStatus.UNKNOWN, read())
+        report(pending = true)
+        assertEquals(SystemServerCrashGuard.ReportedStatus.UNKNOWN, read())
+        report(pending = false, version = 63)
+        assertEquals(SystemServerCrashGuard.ReportedStatus.UNKNOWN, read())
+        report(pending = false, blocked = true)
+        assertEquals(SystemServerCrashGuard.ReportedStatus.Blocked(3), read())
+        assertEquals(SystemServerCrashGuard.ReportedStatus.RESET_PENDING, read(5))
+        report(pending = false)
+        assertEquals(SystemServerCrashGuard.ReportedStatus.Healthy, read())
     }
 }

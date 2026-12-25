@@ -55,4 +55,13 @@ class RegistrationLoadTest {
         ))
         assertFalse(now.permits(previous, setOf(6)))
     }
+
+    @Test
+    fun rejectsExpiredSamplesBeforeReadingProc() {
+        val sample = RegistrationLoad(50, emptyMap())
+        assertFalse(sample.isUsableAt(49))
+        assertTrue(sample.isUsableAt(70))
+        assertTrue(sample.isUsableAt(1050))
+        assertFalse(sample.isUsableAt(1051))
+    }
 }

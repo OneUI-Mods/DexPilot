@@ -7,7 +7,6 @@ import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 internal class GidSnapshotMemo(private val readState: () -> Any?) {
@@ -58,7 +57,7 @@ internal class GidSaveResults(
         }
     }
 
-    // Scope replaces this cache whenever the immutable AccessState identity changes.
+    // 不変の AccessState が入れ替わるたびに Scope がキャッシュを更新する。
     fun getInCurrentGeneration(uid: Int): IntArray? = results[uid]?.let {
         reused++
         it.value.copyOf()
@@ -99,20 +98,25 @@ internal class PackageListGids private constructor(
         lastSave = null
     }
 
+    fun shutdown() {
+        incremental?.shutdown()
+        clearHistory()
+    }
+
     inner class Warmup(
         val validated: Method,
         private val pm: Field,
         private val provider: Field,
         private val handler: Field,
     ) {
-        fun prepare(session: Any): Boolean {
+        fun prepare(session: Any, work: GenerationWork): Boolean {
             val cache = incremental ?: return false
             val manager = pm.get(session)
             val receiver = provider.get(manager) ?: return false
             val service = serviceFor(receiver) ?: return false
             val checker = accessService.get(service) ?: return false
             val current = state.get(checker) ?: return false
-            return cache.prepare(current, handler.get(manager) as Handler)
+            return cache.prepare(current, handler.get(manager) as Handler, work)
         }
     }
 
@@ -237,28 +241,43 @@ internal class PackageListGids private constructor(
         )
 
         private val lastDefinitions = AtomicReference<PermissionDefinitions?>()
-        private val warmupQueued = AtomicBoolean()
+        private var queued: Pair<Handler, Runnable>? = null
+        private var stopped = false
 
-        // Mutating permissions in a new AccessState copies the underlying map first.
+        // 新しい AccessState で権限を変更するときは先に内部マップが複製される。
         private fun permissionMapOf(state: Any): ArrayMap<*, *> =
             permissionMap.get(permissions.invoke(system.invoke(state))) as ArrayMap<*, *>
 
-        fun prepare(state: Any, handler: Handler): Boolean {
+        @Synchronized
+        fun prepare(state: Any, handler: Handler, work: GenerationWork): Boolean {
+            if (stopped || queued != null) return false
             val permissions = permissionMapOf(state)
             val previous = lastDefinitions.get()
-            if (previous?.source?.get() === permissions || !warmupQueued.compareAndSet(false, true)) return false
-            val posted = handler.post {
-                try {
-                    if (lastDefinitions.get() === previous) {
-                        val results = runCatching { buildDefinitions(permissions) }.getOrNull() ?: return@post
-                        lastDefinitions.compareAndSet(previous, PermissionDefinitions(WeakReference(permissions), results))
+            if (previous?.source?.get() === permissions) return false
+            val task = Runnable {
+                work.run {
+                    try {
+                        if (lastDefinitions.get() === previous) {
+                            val results = runCatching { buildDefinitions(permissions) }.getOrNull() ?: return@run
+                            lastDefinitions.compareAndSet(previous, PermissionDefinitions(WeakReference(permissions), results))
+                        }
+                    } finally {
+                        synchronized(this) { queued = null }
                     }
-                } finally {
-                    warmupQueued.set(false)
                 }
             }
-            if (!posted) warmupQueued.set(false)
+            queued = handler to task
+            val posted = runCatching { handler.post(task) }.getOrDefault(false)
+            if (!posted) queued = null
             return posted
+        }
+
+        @Synchronized
+        fun shutdown() {
+            stopped = true
+            queued?.let { (handler, task) -> handler.removeCallbacks(task) }
+            queued = null
+            lastDefinitions.set(null)
         }
 
         private fun definitionsFor(allPermissions: ArrayMap<*, *>): Map<String, PermissionGidDefinition> {
@@ -290,7 +309,7 @@ internal class PackageListGids private constructor(
             private const val PER_USER_RANGE = 100_000
 
             fun resolve(loader: ClassLoader, permission: Class<*>, accessState: Class<*>): IncrementalAccess {
-                // Cross-save reuse relies on the copy-on-write layout verified on this firmware.
+                // 保存をまたぐ再利用は確認済みのコピーオンライト構造に限定する。
                 check(InstallerFramework.supports(InstallerFramework.Feature.GID_HISTORY))
                 val users = accessState.getDeclaredMethod("getUserStates")
                 val system = accessState.getDeclaredMethod("getSystemState")

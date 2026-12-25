@@ -3,7 +3,6 @@
 # ==============================================================================
 
 # 積極的なインライン化・アクセス最適化・内部パッケージ集約を有効化
--optimizationpasses 5
 -allowaccessmodification
 -repackageclasses 'o'
 
@@ -17,13 +16,7 @@
     public void onHotReloaded(io.github.libxposed.api.XposedModuleInterface$HotReloadedParam);
 }
 
-# AndroidManifest 登録コンポーネント
--keep class net.ryuya_dev.installoptimization.InstallOptimizationApplication { *; }
--keep class net.ryuya_dev.installoptimization.MainActivity { *; }
--keep class net.ryuya_dev.installoptimization.LicenseDocumentsActivity { *; }
--keep class net.ryuya_dev.installoptimization.CompileNotificationService { *; }
--keep class net.ryuya_dev.installoptimization.DeferredCompileReceiver { *; }
--keep class net.ryuya_dev.installoptimization.DexKitProvider { *; }
+# アプリのコンポーネントは AAPT2 の生成ルールに従う。
 -keep class io.github.libxposed.service.XposedProvider { *; }
 
 # libxposed service の Binder / AIDL / Parcelable 境界を保持
@@ -31,13 +24,14 @@
     static void onBinderReceived(android.os.IBinder);
 }
 -keep interface io.github.libxposed.service.I* { *; }
--keep class io.github.libxposed.service.I*$* { *; }
+-keep class io.github.libxposed.service.I*$Stub { *; }
+-keep class io.github.libxposed.service.I*$Stub$Proxy { *; }
 -keep class io.github.libxposed.service.* implements android.os.Parcelable {
     public static final ** CREATOR;
 }
 
 # DexKit JNI (libdexkit.so) から直接参照される native メソッドを保持
--keep class org.luckypray.dexkit.** {
+-keepclasseswithmembers,includedescriptorclasses class org.luckypray.dexkit.** {
     native <methods>;
 }
 

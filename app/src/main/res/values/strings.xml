@@ -19,6 +19,7 @@
     <string name="vector_connected">Connected to %1$s</string>
     <string name="crash_guard_title">Bootloop protection</string>
     <string name="crash_guard_status_waiting">Waiting for Xposed connection.</string>
+    <string name="crash_guard_status_unknown">Protection status is not yet available.</string>
     <string name="crash_guard_status_normal">Protection active (normal).</string>
     <string name="crash_guard_status_blocked">Hooks paused after %1$d consecutive incomplete startups. Reset below or update the module to re-enable.</string>
     <string name="crash_guard_status_reset_pending">Reset saved. Hooks will resume on the next reboot or reload.</string>
@@ -43,8 +44,12 @@
     <string name="reading_apps">Reading installed apps…</string>
     <string name="root_required">Grant root access and tap Refresh to read compilation status.</string>
     <string name="art_read_failed">Could not read compilation status. Tap Refresh to try again.</string>
-    <string name="compile_stopped">Stopped · Compiled %1$d · Unchanged %2$d · Failed %3$d</string>
-    <string name="compile_finished">Compiled %1$d · Unchanged %2$d · Failed %3$d</string>
+    <string name="compile_timeout">Compilation stopped at the time limit</string>
+    <string name="compile_remaining">%1$d remaining. Open the app to resume.</string>
+    <string name="resume_compile">Resume remaining apps (%1$d)</string>
+    <string name="compile_start_failed">Couldn’t start compilation</string>
+    <string name="compile_stopped">Stopped · Compiled %1$d · Unchanged %2$d · Verified only %4$d · Failed %3$d</string>
+    <string name="compile_finished">Compiled %1$d · Unchanged %2$d · Verified only %4$d · Failed %3$d</string>
     <string name="dex_restriction_debuggable">Debuggable app · DEX verification only</string>
     <string name="dex_restriction_safe_mode">VM safe mode · DEX verification only</string>
     <string name="dex_restriction_embedded_dex">Uses embedded DEX · DEX verification only</string>
@@ -75,7 +80,7 @@
     <string name="coalesce_settings_writes">Speed up package settings writes</string>
     <string name="coalesce_settings_writes_detail">On supported firmware, combines queued saves and reuses calculated Linux group IDs while the relevant permission data matches.</string>
 
-    <!-- Manual compilation notification -->
+    <!-- 手動コンパイル通知 -->
     <string name="notification_channel_compile">Manual compilation</string>
     <string name="notification_channel_compile_description">Shows progress while apps compile on request.</string>
     <string name="notification_compile_title_batch">Compiling apps</string>
@@ -86,12 +91,13 @@
     <string name="notification_action_stop">Stop</string>
     <string name="notification_compile_done_batch">Compilation finished</string>
     <string name="notification_compile_done_single">Compiled</string>
+    <string name="notification_compile_verified_single">Verified only</string>
     <string name="notification_compile_unchanged_single">Already compiled</string>
     <string name="notification_compile_stopped">Compilation stopped</string>
     <string name="notification_compile_failed_batch">Compilation failed</string>
     <string name="notification_compile_failed_single">Couldn’t compile</string>
 
-    <!-- Automatic post-install compilation notification -->
+    <!-- インストール後の自動コンパイル通知 -->
     <string name="notification_channel_auto_compile">Automatic compilation</string>
     <string name="notification_auto_compile_body">Compiling a newly installed app in the background…</string>
 </resources>
