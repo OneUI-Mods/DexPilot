@@ -2,7 +2,7 @@
 
 [日本語](README.md) · [English](README.en.md) · [署名済み APK](https://github.com/OneUI-Mods/DexPilot/releases/latest)
 
-DexPilot v0.1.61 は Android 17（API 37）以降の Galaxy 向け Vector モジュールです。安定版は [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/DexPilot/releases/latest) から導入・更新できます。
+DexPilot v0.1.62 は Android 17（API 37）以降の Galaxy 向け Vector モジュールです。安定版は [OneUI Mods Manager](https://github.com/OneUI-Mods/OneUIModsManager) または [GitHub Releases](https://github.com/OneUI-Mods/DexPilot/releases/latest) から導入・更新できます。
 
 Vector で Android システムに適用し、初回はフレームワークを読み込み直します。以降はアプリの「モード」画面で切り替えます。
 
