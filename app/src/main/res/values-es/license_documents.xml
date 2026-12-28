@@ -1,0 +1,6 @@
+<resources>
+    <string name="license_documents_title">Licencias de código abierto</string>
+    <string name="license_project_title">Licencia de la aplicación</string>
+    <string name="license_component_notice">Avisos de terceros</string>
+    <string name="license_cannot_read">No se pudo abrir esta licencia.</string>
+</resources>

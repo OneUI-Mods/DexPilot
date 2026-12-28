@@ -1,0 +1,6 @@
+<resources>
+    <string name="license_back_action">Назад</string>
+    <string name="license_app_section">Приложение</string>
+    <string name="license_libraries_section">Библиотеки</string>
+    <string name="license_copy_action">Копировать</string>
+</resources>

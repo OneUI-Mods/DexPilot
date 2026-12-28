@@ -1,0 +1,10 @@
+<resources>
+    <string name="material_you_description">Ajusta as cores do app ao papel de parede (usa o tema azul padrão quando desativado)</string>
+    <string name="material_you_unavailable">Não compatível com este dispositivo; usando o tema azul padrão</string>
+    <string name="catalog_app">Este app</string>
+    <string name="catalog_libraries">Bibliotecas de código aberto</string>
+    <string name="catalog_summary">App e componentes de código aberto (%1$d)</string>
+    <string name="catalog_search">Pesquisar por nome, licença ou ID</string>
+    <string name="catalog_empty">Nenhum componente correspondente</string>
+    <string name="catalog_copied">Copiado</string>
+</resources>

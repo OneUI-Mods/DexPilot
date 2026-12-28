@@ -1,0 +1,10 @@
+<resources>
+    <string name="material_you_description">Sesuaikan warna aplikasi dengan wallpaper (menggunakan tema biru default saat nonaktif)</string>
+    <string name="material_you_unavailable">Tidak didukung di perangkat ini; menggunakan tema biru default</string>
+    <string name="catalog_app">Aplikasi ini</string>
+    <string name="catalog_libraries">Pustaka sumber terbuka</string>
+    <string name="catalog_summary">Aplikasi dan komponen sumber terbuka (%1$d)</string>
+    <string name="catalog_search">Cari berdasarkan nama, lisensi, atau ID</string>
+    <string name="catalog_empty">Tidak ada komponen yang cocok</string>
+    <string name="catalog_copied">Disalin</string>
+</resources>

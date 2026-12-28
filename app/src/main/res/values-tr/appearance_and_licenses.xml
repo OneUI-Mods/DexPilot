@@ -1,0 +1,10 @@
+<resources>
+    <string name="material_you_description">Uygulama renklerini duvar kağıdınızla eşleştirin (kapalıyken varsayılan mavi tema kullanılır)</string>
+    <string name="material_you_unavailable">Bu cihazda desteklenmiyor; varsayılan mavi tema kullanılıyor</string>
+    <string name="catalog_app">Bu uygulama</string>
+    <string name="catalog_libraries">Açık kaynak kitaplıklar</string>
+    <string name="catalog_summary">Uygulama ve açık kaynak bileşenler (%1$d)</string>
+    <string name="catalog_search">Ad, lisans veya kimliğe göre ara</string>
+    <string name="catalog_empty">Eşleşen bileşen yok</string>
+    <string name="catalog_copied">Kopyalandı</string>
+</resources>

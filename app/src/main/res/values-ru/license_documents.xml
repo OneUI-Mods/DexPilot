@@ -1,0 +1,6 @@
+<resources>
+    <string name="license_documents_title">Лицензии открытого ПО</string>
+    <string name="license_project_title">Лицензия приложения</string>
+    <string name="license_component_notice">Уведомления третьих сторон</string>
+    <string name="license_cannot_read">Не удалось открыть эту лицензию.</string>
+</resources>
