@@ -1,0 +1,6 @@
+<resources>
+    <string name="license_back_action">返回</string>
+    <string name="license_app_section">应用</string>
+    <string name="license_libraries_section">开源库</string>
+    <string name="license_copy_action">复制</string>
+</resources>

@@ -1,0 +1,6 @@
+<resources>
+    <string name="license_back_action">뒤로</string>
+    <string name="license_app_section">앱</string>
+    <string name="license_libraries_section">라이브러리</string>
+    <string name="license_copy_action">복사</string>
+</resources>
