@@ -6,6 +6,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +46,91 @@ class SystemServerCrashGuardTest {
             guard.scheduleHealthy()
             assertNull(guard.currentSchedulerForTest())
             assertEquals(1L, healthy.count)
+        } finally {
+            guard.shutdown()
+        }
+    }
+
+    @Test
+    fun pollsAfterMinimumDelayAndReleasesSchedulerWhenBootCompletesBeforeDeadline() {
+        val minDelayMs = 20L
+        val pollIntervalMs = 30L
+        val firstCheck = CountDownLatch(1)
+        val bootCompleted = AtomicBoolean(false)
+        val checkTimes = mutableListOf<Long>()
+        val healthy = CountDownLatch(1)
+        val guard = SystemServerCrashGuard(
+            stateFile = File(temp.root, "dexpilot_guard.properties"),
+            fingerprintProvider = { "fp-1" },
+            healthyDelayMs = 5_000L,
+            logWarn = { _, _ -> },
+            logInfo = { if (it.startsWith("CRASH_GUARD_HEALTHY")) healthy.countDown() },
+            healthyMinDelayMs = minDelayMs,
+            bootPollIntervalMs = pollIntervalMs,
+            isBootCompleted = {
+                checkTimes += System.nanoTime()
+                val completed = bootCompleted.get()
+                firstCheck.countDown()
+                completed
+            },
+        )
+        try {
+            assertTrue(guard.beginAttempt(resetEpoch = 0L).state.pending)
+            val scheduledAt = System.nanoTime()
+            guard.scheduleHealthy()
+            val scheduler = checkNotNull(guard.currentSchedulerForTest())
+            assertTrue(firstCheck.await(2, TimeUnit.SECONDS))
+            assertEquals(1L, healthy.count)
+
+            bootCompleted.set(true)
+            assertTrue(healthy.await(2, TimeUnit.SECONDS))
+            assertNull(guard.currentSchedulerForTest())
+            assertTrue(scheduler.awaitTermination(2, TimeUnit.SECONDS))
+            assertTrue(checkTimes.size >= 2)
+            assertTrue(checkTimes.first() - scheduledAt >= TimeUnit.MILLISECONDS.toNanos(minDelayMs))
+            assertTrue(checkTimes.zipWithNext().all { (previous, next) ->
+                next - previous >= TimeUnit.MILLISECONDS.toNanos(pollIntervalMs)
+            })
+        } finally {
+            guard.shutdown()
+        }
+    }
+
+    @Test
+    fun cancelScheduledHealthyCancelsNextPollEvenIfBootCompletesLater() {
+        val firstCheck = CountDownLatch(1)
+        val bootCompleted = AtomicBoolean(false)
+        val healthy = CountDownLatch(1)
+        val guard = SystemServerCrashGuard(
+            stateFile = File(temp.root, "dexpilot_guard.properties"),
+            fingerprintProvider = { "fp-1" },
+            healthyDelayMs = 5_000L,
+            logWarn = { _, _ -> },
+            logInfo = { if (it.startsWith("CRASH_GUARD_HEALTHY")) healthy.countDown() },
+            healthyMinDelayMs = 20L,
+            bootPollIntervalMs = 20L,
+            isBootCompleted = {
+                firstCheck.countDown()
+                bootCompleted.get()
+            },
+        )
+        try {
+            assertTrue(guard.beginAttempt(resetEpoch = 0L).state.pending)
+            guard.scheduleHealthy()
+            val scheduler = checkNotNull(guard.currentSchedulerForTest())
+            assertTrue(firstCheck.await(2, TimeUnit.SECONDS))
+
+            // 同じワーカーで次の予約を取り消し、予約の取得と発火が競合しないようにする。
+            val pending = scheduler.submit<ScheduledFuture<*>> {
+                val nextPoll = scheduler.queue.single() as ScheduledFuture<*>
+                guard.cancelScheduledHealthy()
+                bootCompleted.set(true)
+                nextPoll
+            }.get(2, TimeUnit.SECONDS)
+            assertTrue(pending.isCancelled)
+            assertTrue(scheduler.queue.isEmpty())
+            assertFalse(scheduler.isShutdown)
+            assertFalse(healthy.await(100, TimeUnit.MILLISECONDS))
         } finally {
             guard.shutdown()
         }

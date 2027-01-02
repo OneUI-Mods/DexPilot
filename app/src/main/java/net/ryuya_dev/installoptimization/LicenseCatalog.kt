@@ -39,6 +39,6 @@ internal fun parseLicenses(app: String, read: (String) -> String): List<LicenseE
             "org.jetbrains.kotlin:kotlin-stdlib", "Kotlin", "Apache-2.0",
             read("ui-licenses/kotlin.txt"), "2.5.0",
         ),
-        LicenseEntry("dev.ryuya.xposedkit:xposed-runtime-kit", "xposed-runtime-kit", "MIT", project, "0.2.2"),
+        LicenseEntry("dev.ryuya.xposedkit:xposed-runtime-kit", "xposed-runtime-kit", "MIT", project, "0.2.3"),
     )
 }

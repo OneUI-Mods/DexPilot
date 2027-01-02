@@ -29,7 +29,7 @@ class LicenseCatalogTest {
             ),
             LicenseEntry("com.google.flatbuffers:flatbuffers-java", "FlatBuffers", "Apache-2.0", "ui-licenses/apache.txt", "23.5.26"),
             LicenseEntry("org.jetbrains.kotlin:kotlin-stdlib", "Kotlin", "Apache-2.0", "ui-licenses/kotlin.txt", "2.5.0"),
-            LicenseEntry("dev.ryuya.xposedkit:xposed-runtime-kit", "xposed-runtime-kit", "MIT", "ui-licenses/project.txt", "0.2.2"),
+            LicenseEntry("dev.ryuya.xposedkit:xposed-runtime-kit", "xposed-runtime-kit", "MIT", "ui-licenses/project.txt", "0.2.3"),
         )
         for (entry in expected) {
             assertEquals(entry, entries.single { it.id == entry.id })

@@ -5,19 +5,18 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import dev.ryuya.xposedkit.CancelHandle
 import dev.ryuya.xposedkit.CrashGuardPolicy
 import dev.ryuya.xposedkit.CrashGuardState
 import dev.ryuya.xposedkit.CrashGuardStorage
 import java.io.File
-import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 
 /**
  * system_server 向けブートループ防止 CrashGuard。
  *
- * 起動開始時に未完了の試行回数を記録し、
- * 50 秒後のバックグラウンド遅延タスクで正常起動として確定する。
+ * 起動開始時に未完了の試行回数を記録する。最低 15 秒待ってから 5 秒ごとに起動完了を確認し、
+ * 完了を検出した時点、または最大 50 秒の待機後に正常起動を確定する。
  * 600 秒窓で 3 回連続未完了起動が発生した場合は全 7 系統のフック登録を自動抑止し、
  * モジュール版更新・Build.FINGERPRINT 更新・RemotePreferences の resetEpoch 更新で解除する。
  */
@@ -35,6 +34,9 @@ internal class SystemServerCrashGuard(
     },
     private val logInfo: (String) -> Unit = { message -> Log.i(TAG, message) },
     private val onStateReported: ((GuardState) -> Unit)? = null,
+    private val healthyMinDelayMs: Long = CrashGuardPolicy.DEFAULT_SYSTEM_BOOT_HEALTHY_MIN_DELAY_MS,
+    private val bootPollIntervalMs: Long = CrashGuardPolicy.DEFAULT_SYSTEM_BOOT_POLL_INTERVAL_MS,
+    private val isBootCompleted: () -> Boolean = CrashGuardPolicy::isSystemBootCompleted,
 ) {
     /** アプリへの報告と起動判定に使う保護状態のスナップショット。 */
     internal data class GuardState(
@@ -69,7 +71,7 @@ internal class SystemServerCrashGuard(
     private val lock = Any()
     private var scheduler: ScheduledThreadPoolExecutor? = null
     private var isShutdown = false
-    private var scheduledHealthy: ScheduledFuture<*>? = null
+    private var scheduledHealthy: CancelHandle? = null
     private var generation: Long = 0L
     private var lastState: GuardState? = null
 
@@ -141,19 +143,21 @@ internal class SystemServerCrashGuard(
             removeOnCancelPolicy = true
         }
 
-    /** 起動 50 秒後に正常起動を確定するタスクを予約する。 */
+    /** 最低 15 秒待ってから起動完了を確認し、最大 50 秒で正常起動を確定するタスクを予約する。 */
     fun scheduleHealthy() {
         synchronized(lock) {
             if (isShutdown) return
             cancelScheduledHealthyLocked()
             val executor = scheduler ?: createScheduler().also { scheduler = it }
             val expectedGeneration = generation
-            scheduledHealthy =
-                executor.schedule(
-                    { work.run { markHealthyInternal(expectedGeneration) } },
-                    healthyDelayMs,
-                    TimeUnit.MILLISECONDS,
-                )
+            scheduledHealthy = CrashGuardPolicy.scheduleSystemHealthy(
+                executor = executor,
+                onHealthy = Runnable { work.run { markHealthyInternal(expectedGeneration) } },
+                minDelayMs = healthyMinDelayMs,
+                maxDelayMs = healthyDelayMs,
+                pollIntervalMs = bootPollIntervalMs,
+                isBootCompleted = isBootCompleted,
+            )
         }
     }
 
@@ -200,7 +204,7 @@ internal class SystemServerCrashGuard(
 
     private fun cancelScheduledHealthyLocked() {
         generation += 1L
-        scheduledHealthy?.cancel(false)
+        scheduledHealthy?.cancel()
         scheduledHealthy = null
     }
 
